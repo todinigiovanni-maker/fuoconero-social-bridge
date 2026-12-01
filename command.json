@@ -1,4 +1,36 @@
 {
-  "id": "fontane-10647-render-queued-20261114",
-  "action": "noop"
+  "id": "occhi-privati-10726-music-recovery-20261201",
+  "action": "render",
+  "payload": {
+    "request_id": "occhi-privati-10726-music-recovery-20261201",
+    "post_id": 10726,
+    "category": "canzoni",
+    "music_id": "1UeTope6BGpbeSVw87jCSPF35JwYHMNe-",
+    "outputs": {
+      "reel": {
+        "preset": "articolo",
+        "scene_texts": [
+          "OCCHI PRIVATI",
+          "E se chi cerchi stesse cercando te?",
+          "Caso n. 48: indagini ancora aperte",
+          "Guarda il videoclip su Fuoconero.com"
+        ]
+      },
+      "story": {
+        "preset": "story",
+        "scene_texts": [
+          "OCCHI PRIVATI",
+          "Il nuovo brano jazz noir",
+          "Caso n. 48 – ancora aperto",
+          "Guarda il videoclip su Fuoconero.com"
+        ]
+      }
+    },
+    "publication": {
+      "title": "Occhi privati – Caso n. 48",
+      "caption": "E se la persona che cerchi stesse cercando te? 🎬 Occhi privati, il nuovo brano jazz noir. Videoclip e canzone: https://fuoconero.com/2026/12/01/occhi-privati-caso-48-videoclip/ #OcchiPrivati #Fuoconero #JazzNoir",
+      "facebook_caption": "Occhi privati – Caso n. 48. Guarda il videoclip e ascolta il brano: https://fuoconero.com/2026/12/01/occhi-privati-caso-48-videoclip/"
+    },
+    "publication_authorized": false
+  }
 }
