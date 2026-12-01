@@ -1,35 +1,35 @@
 {
-  "id": "follemente-10719-reel-rock-20261201",
+  "id": "occhi-privati-10726-wav-recovery-20261201",
   "action": "render",
   "payload": {
-    "request_id": "follemente-10719-reel-rock-20261201",
-    "post_id": 10719,
-    "category": "dossier",
-    "music_id": "1Tf5mgp47tL7Gx1DB_yh0j39p06xIl62B",
+    "request_id": "occhi-privati-10726-wav-recovery-20261201",
+    "post_id": 10726,
+    "category": "canzoni",
+    "music_id": "1A1u8lgZTQXxWTZ2x8Dut0iGKVUUmLccz",
     "outputs": {
       "reel": {
         "preset": "articolo",
         "scene_texts": [
-          "FUOCONERO A FOLLEMENTE LIVE",
-          "Un incendio che sembra partire dall’acqua",
-          "Giovanni Todini racconta il suo romanzo",
-          "Guarda l’intervista su Fuoconero.com"
+          "OCCHI PRIVATI",
+          "E se chi cerchi stesse cercando te?",
+          "Caso n. 48: indagini ancora aperte",
+          "Guarda il videoclip su Fuoconero.com"
         ]
       },
       "story": {
         "preset": "story",
         "scene_texts": [
-          "FUOCONERO – L’INTERVISTA",
-          "Con Flavio D’Ippolito",
-          "Come nasce un incendio impossibile?",
-          "Intervista integrale su Fuoconero.com"
+          "OCCHI PRIVATI",
+          "Il nuovo brano jazz noir",
+          "Caso n. 48 – ancora aperto",
+          "Guarda il videoclip su Fuoconero.com"
         ]
       }
     },
     "publication": {
-      "title": "Fuoconero a Follemente Live – L’intervista",
-      "caption": "Un incendio che sembra partire dalle tubature dell’acqua: da dove nasce l’idea di Fuoconero? Ne parlo con Flavio D’Ippolito a Follemente Live. Guarda l’intervista integrale: https://fuoconero.com/2026/12/01/fuoconero-intervista-follemente-live/ #Fuoconero #FollementeLive #Romanzi #Intervista",
-      "facebook_caption": "Fuoconero a Follemente Live: la mia intervista con Flavio D’Ippolito. Guarda il video integrale: https://fuoconero.com/2026/12/01/fuoconero-intervista-follemente-live/"
+      "title": "Occhi privati – Caso n. 48",
+      "caption": "E se la persona che cerchi stesse cercando te? 🎬 Occhi privati, il nuovo brano jazz noir. Videoclip e canzone: https://fuoconero.com/2026/12/01/occhi-privati-caso-48-videoclip/ #OcchiPrivati #Fuoconero #JazzNoir",
+      "facebook_caption": "Occhi privati – Caso n. 48. Guarda il videoclip e ascolta il brano: https://fuoconero.com/2026/12/01/occhi-privati-caso-48-videoclip/"
     },
     "publication_authorized": false
   }
