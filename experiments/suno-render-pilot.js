@@ -4,6 +4,7 @@ const issuer = "https://studio-api-prod.suno.com/api/v2/external/oauth";
 const resource = "https://api.suno.com/mcp";
 const callback = "https://fuoconero-social-bridge.onrender.com/oauth/suno/callback";
 const scope = "api:v0 offline_access profile:read library:read";
+const poetryScope = scope+" credits:spend download";
 const prefix = "fuoconero:suno:oauth:pilot:v1:";
 const enc = x => Buffer.from(x).toString("base64url");
 const dec = x => Buffer.from(x, "base64url");
@@ -34,7 +35,7 @@ async function postForm(url, fields, fetcher) {
  const r=await request(url,{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams(fields)},fetcher);
  return r.json();
 }
-export async function discovery(fetcher=fetch) {
+export async function discovery(fetcher=fetch,requestedScope=scope) {
  const p=await (await request("https://api.suno.com/.well-known/oauth-protected-resource/mcp",{},fetcher)).json();
  const m=await (await request("https://studio-api-prod.suno.com/.well-known/oauth-authorization-server/api/v2/external/oauth",{},fetcher)).json();
  if(p.resource!==resource||!p.authorization_servers?.includes(issuer)||m.issuer!==issuer||
@@ -42,10 +43,10 @@ export async function discovery(fetcher=fetch) {
  m.registration_endpoint!==issuer+"/register/"||!m.code_challenge_methods_supported?.includes("S256")||
  !m.grant_types_supported?.includes("refresh_token")||!m.grant_types_supported?.includes("authorization_code")||
  !m.token_endpoint_auth_methods_supported?.includes("none")||
- !scope.split(" ").every(x=>p.scopes_supported?.includes(x)&&m.scopes_supported?.includes(x)))throw new Error("Suno discovery incompatible");
+ !requestedScope.split(" ").every(x=>p.scopes_supported?.includes(x)&&m.scopes_supported?.includes(x)))throw new Error("Suno discovery incompatible");
  return m;
 }
-function validateToken(t,previous) {
+function validateToken(t,previous,requestedScope=scope) {
  if(typeof t?.access_token!=="string"||!t.access_token||String(t.token_type||"Bearer").toLowerCase()!=="bearer")throw new Error("Invalid token response");
  // OAuth scope is space-delimited; trim formatting whitespace and reject unknown grants.
  if(t.scope!==undefined&&t.scope!==null){
@@ -53,7 +54,7 @@ function validateToken(t,previous) {
   const granted=t.scope.trim().split(/[\s,]+/).filter(Boolean);
   // Suno appends the visuals grant to the requested scopes; owner approved
   // accepting this exact additional grant. No visuals tools are called here.
-  const permitted=new Set([...scope.split(" "), "visuals"]);
+  const permitted=new Set([...requestedScope.split(" "), "visuals"]);
   const extras=[...new Set(granted.filter(x=>!permitted.has(x)))];
   if(extras.length){
    // Only report recognized, non-secret scope identifiers. Never log raw token data.
@@ -76,18 +77,19 @@ export function createPilot({redis,secret,fetcher=fetch}) {
   const r=redis();if(!r)throw new Error("Redis required for OAuth");
   if(r.status==="wait")await r.connect();return r;
  }
- async function client(r) {
-  const saved=await r.get(prefix+"client");
+ async function client(r,requestedScope) {
+  const clientKey=prefix+(requestedScope===poetryScope?"client:poetry":"client");
+  const saved=await r.get(clientKey);
   if(saved)return unseal(saved,secret,"client");
-  await discovery(fetcher);
+  await discovery(fetcher,requestedScope);
   const response=await request(issuer+"/register/",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({
-   client_name:"Fuoconero Social – read-only pilot",redirect_uris:[callback],
-   token_endpoint_auth_method:"none",grant_types:["authorization_code","refresh_token"],response_types:["code"],scope
+   client_name:requestedScope===poetryScope?"Fuoconero Social – poetry":"Fuoconero Social – read-only pilot",redirect_uris:[callback],
+   token_endpoint_auth_method:"none",grant_types:["authorization_code","refresh_token"],response_types:["code"],scope:requestedScope
   })},fetcher);
   const c=await response.json();
   if(typeof c.client_id!=="string"||!c.client_id||c.client_secret|| (c.token_endpoint_auth_method&&c.token_endpoint_auth_method!=="none"))throw new Error("Unsupported Suno client registration");
   const v=seal({client_id:c.client_id},secret,"client");
-  if(!(await r.set(prefix+"client",v,"NX")))return unseal(await r.get(prefix+"client"),secret,"client");
+  if(!(await r.set(clientKey,v,"NX")))return unseal(await r.get(clientKey),secret,"client");
   return {client_id:c.client_id};
  }
  async function consume(r,k) {
@@ -98,13 +100,15 @@ export function createPilot({redis,secret,fetcher=fetch}) {
   if(!(await r.set(k,id,"NX","EX",120)))throw new Error("Suno OAuth busy");
   try{return await fn();}finally{await r.eval("if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) end",1,k,id);}
  }
- async function begin() {
+ async function begin(mode="read") {
+  if(!["read","poetry"].includes(mode))throw new Error("Invalid OAuth mode");
+  const requestedScope=mode==="poetry"?poetryScope:scope;
   const r=await store();
   return locked(r,async()=>{
-   const c=await client(r),state=randomBytes(32).toString("base64url"),verifier=randomBytes(48).toString("base64url");
-   await r.set(prefix+"state:"+hash(state),seal({verifier,client_id:c.client_id},secret,"state"),"EX",ttl,"NX");
+   const c=await client(r,requestedScope),state=randomBytes(32).toString("base64url"),verifier=randomBytes(48).toString("base64url");
+   await r.set(prefix+"state:"+hash(state),seal({verifier,client_id:c.client_id,mode},secret,"state"),"EX",ttl,"NX");
    const u=new URL(issuer+"/authorize/");
-   u.search=new URLSearchParams({response_type:"code",client_id:c.client_id,redirect_uri:callback,scope,state,code_challenge:createHash("sha256").update(verifier).digest("base64url"),code_challenge_method:"S256",resource});
+   u.search=new URLSearchParams({response_type:"code",client_id:c.client_id,redirect_uri:callback,scope:requestedScope,state,code_challenge:createHash("sha256").update(verifier).digest("base64url"),code_challenge_method:"S256",resource});
    return u.href;
   });
  }
@@ -114,26 +118,31 @@ export function createPilot({redis,secret,fetcher=fetch}) {
   return locked(r,async()=>{
    const saved=await consume(r,prefix+"state:"+hash(state));
    if(!saved)throw new Error("Expired or used authorization");
-   const {verifier,client_id}=unseal(saved,secret,"state");
-   const t=validateToken(await postForm(issuer+"/token/",{grant_type:"authorization_code",client_id,code,code_verifier:verifier,redirect_uri:callback,resource},fetcher));
-   await r.set(prefix+"token",seal({...t,client_id},secret,"token"));
+   const {verifier,client_id,mode="read"}=unseal(saved,secret,"state");
+   if(!["read","poetry"].includes(mode))throw new Error("Invalid OAuth mode");
+   const requestedScope=mode==="poetry"?poetryScope:scope;
+   const t=validateToken(await postForm(issuer+"/token/",{grant_type:"authorization_code",client_id,code,code_verifier:verifier,redirect_uri:callback,resource},fetcher),null,requestedScope);
+   await r.set(prefix+(mode==="poetry"?"token:poetry":"token"),seal({...t,client_id},secret,"token"));
    return true;
   });
  }
- async function refreshAccess(force=false) {
+ async function refreshAccess(force=false,mode="read") {
+  if(!["read","poetry"].includes(mode))throw new Error("Invalid OAuth mode");
+  const tokenKey=prefix+(mode==="poetry"?"token:poetry":"token");
+  const requestedScope=mode==="poetry"?poetryScope:scope;
   const r=await store();
   return locked(r,async()=>{
-   const saved=await r.get(prefix+"token");
+   const saved=await r.get(tokenKey);
    if(!saved)throw new Error("Suno not connected");
    const old=unseal(saved,secret,"token");
    if(!force&&old.expires_at>Date.now()+60000)return old.access_token;
-   const t=validateToken(await postForm(issuer+"/token/",{grant_type:"refresh_token",client_id:old.client_id,refresh_token:old.refresh_token,resource},fetcher),old);
-   await r.set(prefix+"token",seal({...t,client_id:old.client_id},secret,"token"));
+   const t=validateToken(await postForm(issuer+"/token/",{grant_type:"refresh_token",client_id:old.client_id,refresh_token:old.refresh_token,resource},fetcher),old,requestedScope);
+   await r.set(tokenKey,seal({...t,client_id:old.client_id},secret,"token"));
    return t.access_token;
   });
  }
- async function mcpCheck(forceRefresh=false) {
-  const token=await refreshAccess(forceRefresh);
+ async function mcpCheck(forceRefresh=false,{mode="read",verifyProfile=false}={}) {
+  const token=await refreshAccess(forceRefresh,mode);
   let session,version="2025-06-18",id=0;
   async function call(method,params,notification=false) {
    const headers={Authorization:"Bearer "+token,"Content-Type":"application/json",Accept:"application/json, text/event-stream","MCP-Protocol-Version":version};
@@ -158,7 +167,24 @@ export function createPilot({redis,secret,fetcher=fetch}) {
   version=hello.protocolVersion;
   await call("notifications/initialized",{},true);
   const names=[];let cursor;for(let p=0;p<10;p++){const page=await call("tools/list",cursor?{cursor}:{});if(!Array.isArray(page.tools))throw new Error("MCP tools list invalid");names.push(...page.tools.map(x=>x.name));cursor=page.nextCursor;if(!cursor)break;}
-  return {toolCount:names.length,readAccountTool:names.some(n=>/account[-_]usage/i.test(n)),speechTool:names.some(n=>/speech[-_]create/i.test(n))};
+  const summary={toolCount:names.length,readAccountTool:names.some(n=>/account[-_]usage/i.test(n)),speechTool:names.some(n=>/speech[-_]create/i.test(n))};
+  if(!verifyProfile)return summary;
+  function findTool(pattern){const name=names.find(n=>pattern.test(n));if(!name)throw new Error("Required Suno read tool missing");return name;}
+  function unpack(result){
+   if(result.isError)throw new Error("Suno read tool failed");
+   if(result.structuredContent&&typeof result.structuredContent==="object")return result.structuredContent;
+   for(const item of result.content||[]){if(item.type==="text"){try{return JSON.parse(item.text);}catch{}}}
+   throw new Error("Unrecognized Suno read response");
+  }
+  const me=unpack(await call("tools/call",{name:findTool(/^(?:suno[-_])?account[-_]me$/i),arguments:{}}));
+  const handle=String(me.handle||"").replace(/^@/,"").toLowerCase();
+  if(handle!=="fuoconero78")throw new Error("Suno profile mismatch");
+  const usage=unpack(await call("tools/call",{name:findTool(/^(?:suno[-_])?account[-_]usage$/i),arguments:{}}));
+  const a=usage.suno_account;
+  if(!a||a.plan?.name!=="Pro Plan")throw new Error("Expected Suno Pro plan missing");
+  if(!Number.isFinite(a.credits_remaining)||!Number.isFinite(a.download_credits_remaining))throw new Error("Suno credit balance unavailable");
+  return {...summary,handle,plan:a.plan.name,credits:a.credits_remaining,downloads:a.download_credits_remaining,mode};
+
  }
  return {begin,complete,mcpCheck};
 }
