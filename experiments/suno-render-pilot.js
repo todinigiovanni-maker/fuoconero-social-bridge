@@ -56,7 +56,11 @@ function validateToken(t,previous) {
   if(extras.length){
    // Only report recognized, non-secret scope identifiers. Never log raw token data.
    const known=new Set(["read_profile","read_music","library:search","library:write","credits:spend","download","generate_music","profile:write","create:read","create:search","create:generate","create:upload","create:playback","catalog:read","catalog:sync","catalog:link","studio:write","telemetry:write","session:create","openid","profile","email","offline","api","read","write","suno","mcp","user:read","account:read"]);
-   console.warn("SUNO OAuth extra grants:",extras.filter(x=>known.has(x)).join(" ")||"(none recognized)","unrecognized count:",extras.filter(x=>!known.has(x)).length,"recognized requested:",granted.filter(x=>permitted.has(x)).join(" "),"unknown lengths:",extras.filter(x=>!known.has(x)).map(x=>x.length).join(","));
+   // Scope names are permission metadata, not credentials. Only emit bounded,
+   // plain lowercase identifiers; do not log arbitrary scope response data.
+   const safeNames=extras.map(x=>known.has(x)||/^[a-z][a-z0-9:_-]{0,23}$/.test(x)?x:"[unrecognized-format]");
+   console.warn("SUNO OAuth unexpected scope names:",safeNames.join(" "),"recognized requested:",granted.filter(x=>permitted.has(x)).join(" "));
+
    throw new Error("Unexpected OAuth permission");
   }
  }
