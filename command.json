@@ -1,36 +1,8 @@
 {
-  "id": "poetry-signature-test-22-20261203",
-  "action": "render",
-  "payload": {
-    "request_id": "poetry-signature-test-22-20261203",
-    "post_id": 22,
-    "category": "poesie",
-    "music_id": "1Tf5mgp47tL7Gx1DB_yh0j39p06xIl62B",
-    "outputs": {
-      "reel": {
-        "preset": "poesia",
-        "scene_texts": [
-          "Il futuro",
-          "Mi dicevano vedrai,\nche crescendo capirai.",
-          "Ma anche se divento grande,\naumentano le domande.",
-          "Leggi la poesia su fuoconero.com"
-        ]
-      },
-      "story": {
-        "preset": "story",
-        "scene_texts": [
-          "Il futuro",
-          "Mi dicevano vedrai,\nche crescendo capirai.",
-          "Leggi la poesia su fuoconero.com"
-        ]
-      }
-    },
-    "publication": {
-      "title": "Il futuro",
-      "article_url": "https://fuoconero.com/2007/08/23/il-futuro/",
-      "caption": "Il futuro — una poesia del 2007. #Fuoconero #Poesie",
-      "facebook_caption": "Il futuro — una poesia del 2007. https://fuoconero.com/2007/08/23/il-futuro/ #Fuoconero #Poesie"
-    },
-    "publication_authorized": false
-  }
+  "id": "inspect-lago-20261203-1715",
+  "action": "inspect",
+  "job_ids": [
+    "aca19846-440b-4e33-8f5d-de242568fd15",
+    "485914f8-ec33-4cc9-aec9-4abf4a1b2107"
+  ]
 }
