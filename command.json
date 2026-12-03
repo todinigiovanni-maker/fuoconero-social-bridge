@@ -1,16 +1,7 @@
 {
-  "id": "between-god-good-20261203-v2",
-  "action": "prepare",
-  "drive_file_id": "1y1XyRVq0-vpWLMPFqOcsapXPi26mX0Zb",
-  "title": "Fuoconero – Between God and Good (Official Video)",
-  "caption": "Tra GOD e GOOD c'è una sola lettera. Ma quanta distanza c'è tra credere nel bene e farlo davvero? Between God and Good – Fuoconero. Questa volta con la mia voce. #Fuoconero #BetweenGodAndGood #Musica #LibertàDiPensiero #NonSmettereDiFartiDomande\n\n🎧 Ascolta il brano e leggi il testo sul blog:\nhttps://fuoconero.com/2026/09/06/between-god-and-good-e-ora-disponibile-su-spotify/",
-  "targets": [
-    "ig_reel",
-    "fb_reel",
-    "youtube_short"
-  ],
-  "youtube_privacy": "public",
-  "made_for_kids": false,
-  "synthetic_media": true,
-  "facebook_caption": "Tra GOD e GOOD c'è una sola lettera. Ma quanta distanza c'è tra credere nel bene e farlo davvero? Between God and Good – Fuoconero. Questa volta con la mia voce. #Fuoconero #BetweenGodAndGood #Musica #LibertàDiPensiero #NonSmettereDiFartiDomande\n\n🎧 Ascolta il brano e leggi il testo sul blog:\nhttps://fuoconero.com/2026/09/06/between-god-and-good-e-ora-disponibile-su-spotify/"
+  "id": "between-god-good-confirm-20261203",
+  "action": "confirm",
+  "job_id": "40c8b0d1-f049-4893-8e8d-08065a391689",
+  "digest": "0b934d768591be9c1a67d7c923505d89ced4fe35c2b03ac0a902f80dd1585497",
+  "confirmed": true
 }
