@@ -1134,7 +1134,7 @@ async function autoPoetryBranch(state){
  }
 
  // If one poem is already in-flight or awaiting approval, only inspect that one.
- const waitingEntry=Object.entries(pipeline).find(([,x])=>x&&["running","generated","approved","approving","render_queued","official_starting","official_uncertain"].includes(String(x.status||"")));
+ const waitingEntry=Object.entries(pipeline).find(([,x])=>x&&(["running","generated","approved"].includes(String(x.status||""))||(x.provider==="official"&&["approving","render_queued","official_starting","official_uncertain"].includes(String(x.status||"")))));
  if(waitingEntry){
   const [id,rec]=waitingEntry;
   if(rec.status==="approved"&&/^https:\/\//i.test(String(rec.selected_audio_url||""))){
@@ -1196,7 +1196,7 @@ async function autoPoetryBranch(state){
  // Human-friendly pacing: new poetry proposals are at most hourly and sleep overnight.
  // Existing approvals/renders can still be processed immediately; this gate only affects NEW poems.
  const poetryMinIntervalMs=(officialPoetryEnabled()?120:Math.max(30,Number(process.env.FNS_AUTO_POETRY_MIN_INTERVAL_MINUTES)||60))*60*1000;
- const romeHour=Number(new Intl.DateTimeFormat("en-GB",{timeZone:"Europe/Rome",hour:"2-digit",hour12:false}).format(new Date()));
+ const romeHour=Number(new Intl.DateTimeFormat("en-GB",{timeZone:"Europe/Rome",hour:"2-digit",hourCycle:"h23"}).format(new Date()));
  const quietStart=officialPoetryEnabled()?0:Math.max(0,Math.min(23,Number(process.env.FNS_AUTO_POETRY_QUIET_START_HOUR)||23));
  const quietEnd=officialPoetryEnabled()?8:Math.max(0,Math.min(23,Number(process.env.FNS_AUTO_POETRY_QUIET_END_HOUR)||8));
  const inQuietHours=quietStart>quietEnd?(romeHour>=quietStart||romeHour<quietEnd):(romeHour>=quietStart&&romeHour<quietEnd);
@@ -1216,6 +1216,7 @@ async function autoPoetryBranch(state){
   for(const candidate of batch||[]){
    const candidateId=String(candidate.id);
    if(rendered.has(candidateId)||AUTO_POETRY_MANUAL_DONE.has(Number(candidate.id))||pipeline[candidateId])continue;
+   if(officialPoetryEnabled()&&poetryTitleKey(candidate.title)==="l ultimo graffio")continue;
    const evidence=poetryHistoryEvidence(state,candidate);
    if(evidence){
     rendered.add(candidateId);
@@ -1287,6 +1288,10 @@ async function autoPoetryBranch(state){
   state.poetry_pipeline=pipeline;return;
  }
 
+ if(officialPoetryEnabled()&&(audio.status!=="missing"||audio.audio_url||audio.drive_file_id)){
+  console.warn("AUTO_POETRY existing or uncertain audio skipped",post.id);
+  return;
+ }
  const poem=await publishedPoemText(post.id,{strict:officialPoetryEnabled()});
  if(!poem||poem.length<20){
   console.warn("AUTO_POETRY empty poem",post.id);
@@ -1590,6 +1595,7 @@ async function telegramArchiveRender(post,mode,chatId,selectedCategory=null){
     return;
    }
    if(!pipeline[String(post.id)]){
+    if(officialPoetryEnabled()){await telegramSend(chatId,"🎙️ La generazione ufficiale Suno viene gestita dalla coda delle poesie. Nessun audio sarà richiesto al vecchio servizio.");return;}
     const poem=await publishedPoemText(post.id);
     if(!poem||poem.length<20||poem.length>4800){
      await telegramSend(chatId,"⚠️ Non posso avviare la recitazione automatica di questa poesia: testo non disponibile o troppo lungo.");
