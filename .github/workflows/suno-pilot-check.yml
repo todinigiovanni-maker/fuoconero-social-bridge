@@ -1,7 +1,7 @@
 name: Suno OAuth pilot checks
 on:
   push:
-    branches: ["experiment/suno-official-oauth"]
+    branches: ["experiment/suno-official-oauth", "fix/suno-*"]
 permissions:
   contents: read
 jobs:
