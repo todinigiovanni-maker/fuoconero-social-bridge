@@ -1696,21 +1696,22 @@ async function telegramApprovalTick(){
    telegramOffset=Math.max(telegramOffset,(Number(update.update_id)||0)+1);
    const msg=update?.message,msgChat=String(msg?.chat?.id||""),msgText=String(msg?.text||"").trim();
    if(msg&&msgChat===allowed){
-    const sunoCmd=msgText.match(/^\/suno_(connect|check)(?:@\w+)?$/i);
+    const sunoCmd=msgText.match(/^\/suno_(connect|check|poetry|poetry_check)(?:@\w+)?$/i);
     if(sunoCmd){
-     // Require the explicitly configured owner, never a chat learned from arbitrary updates.
      const owner=String(process.env.FNS_TELEGRAM_CHAT_ID||"");
      if(process.env.FNS_SUNO_OAUTH_PILOT!=="1"||!owner||msg?.chat?.type!=="private"||msgChat!==owner||String(msg?.from?.id||"")!==owner)continue;
      try{
       const pilot=createSunoPilot({redis:redisState,secret:process.env.FNS_SECRET});
-      if(sunoCmd[1].toLowerCase()==="connect"){
-       const url=await pilot.begin();
-       await telegramSend(msgChat,"Suno — collegamento sperimentale di sola lettura. Autorizza entro 10 minuti. Non inoltrare il pulsante.",[[{text:"Collega Suno",url}]]);
+      const cmd=sunoCmd[1].toLowerCase();
+      if(cmd==="connect"||cmd==="poetry"){
+       const poetry=cmd==="poetry";
+       const url=await pilot.begin(poetry?"poetry":"read");
+       await telegramSend(msgChat,poetry?"Suno — autorizza recitazione e download. Il collaudo non genera né scarica audio. Autorizza entro 10 minuti. Non inoltrare il pulsante.":"Suno — collegamento di sola lettura. Autorizza entro 10 minuti. Non inoltrare il pulsante.",[[{text:poetry?"Autorizza poesie Suno":"Collega Suno",url}]]);
       }else{
-       const check=await pilot.mcpCheck(true);
-       await telegramSend(msgChat,"Suno — rinnovo OAuth e MCP verificati. Strumenti trovati: "+check.toolCount+". Speech rilevato: "+(check.speechTool?"sì":"no")+". Nessun credito consumato.");
+       const check=await pilot.mcpCheck(true,{mode:cmd==="poetry_check"?"poetry":"read",verifyProfile:true});
+       await telegramSend(msgChat,"Suno — rinnovo OAuth e MCP verificati.\nProfilo: @"+check.handle+"\nPiano: "+check.plan+"\nCrediti: "+check.credits+"\nDownload: "+check.downloads+"\nStrumenti: "+check.toolCount+". Speech: "+(check.speechTool?"sì":"no")+".\nNessuna generazione o download avviati.");
       }
-     }catch(e){await telegramSend(msgChat,"Suno — verifica non riuscita. Nessuna generazione avviata. "+(/^(Suno HTTP \d{3}|Suno discovery incompatible|Suno not connected|Suno OAuth busy|Unsupported Suno client registration)$/.test(e.message)?e.message:"Controllo tecnico non riuscito."));}
+     }catch(e){await telegramSend(msgChat,"Suno — verifica non riuscita. Nessuna generazione avviata. "+(/^(Suno HTTP \d{3}|Suno discovery incompatible|Suno not connected|Suno OAuth busy|Unsupported Suno client registration|Suno profile mismatch|Expected Suno Pro plan missing|Suno credit balance unavailable|Required Suno read tool missing|Unrecognized Suno read response|Suno read tool failed)$/.test(e.message)?e.message:"Controllo tecnico non riuscito."));}
      continue;
     }
     const reelCmd=msgText.match(/^\/(?:reel|archivio)(?:@\w+)?(?:\s+(.+))?$/i);
@@ -2775,7 +2776,7 @@ const server=http.createServer(async(req,res)=>{
     }
     const pilot=createSunoPilot({redis:redisState,secret:process.env.FNS_SECRET});
     await pilot.complete({state:u.searchParams.get("state"),code:u.searchParams.get("code")});
-    return reply(200,"Collegamento Suno salvato. Torna su Telegram e invia /suno_check per verificare il rinnovo e il server MCP. Nessuna generazione è stata abilitata.");
+    return reply(200,"Collegamento Suno salvato. Torna su Telegram e invia /suno_check per il profilo di lettura oppure /suno_poetry_check per i permessi poesie. Nessuna generazione è stata avviata.");
    }catch(e){
     const message=String(e?.message||"");
     const reason=/^Suno HTTP [1-5][0-9]{2}$/.test(message)?message:
