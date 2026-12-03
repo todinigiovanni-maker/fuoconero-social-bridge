@@ -739,6 +739,13 @@ async function spellcheckItalianText(text){
  }
 }
 async function checkedAutoPackage(post,category){
+ // Editorial override for the approved quote from article 10796 only.
+ if(Number(post.id)===10796){
+  const first="Un essere davvero superiore…";
+  const second="…dovrebbe essere superiore anche al bisogno di sentirsi superiore.";
+  const title="Una religione senza buchi di trama";
+  return {scenes:{reel:[title,first,second,"Non smettere di farti domande.\nfuoconero.com"],story:[title,first+"\n"+second,"Leggi su fuoconero.com"]},publication:autoPublicationMeta(post,category)};
+ }
  if(category==="poesie"){
   const poem=await publishedPoemText(post.id);
   if(!poem)throw new Error("Testo poesia non disponibile");
