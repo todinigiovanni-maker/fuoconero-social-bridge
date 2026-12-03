@@ -12,6 +12,7 @@ import {spawn} from "node:child_process";
 import ffmpegPath from "ffmpeg-static";
 import Redis from "ioredis";
 import {isExistingRender} from "./render-status.js";
+import {createPilot as createSunoPilot} from "./experiments/suno-render-pilot.js";
 
 const PORT=process.env.PORT||10000;
 const BASE=(process.env.FNS_BASE_URL||"https://fuoconero.com").replace(/\/$/,"");
@@ -1695,6 +1696,23 @@ async function telegramApprovalTick(){
    telegramOffset=Math.max(telegramOffset,(Number(update.update_id)||0)+1);
    const msg=update?.message,msgChat=String(msg?.chat?.id||""),msgText=String(msg?.text||"").trim();
    if(msg&&msgChat===allowed){
+    const sunoCmd=msgText.match(/^\/suno_(connect|check)(?:@\w+)?$/i);
+    if(sunoCmd){
+     // Require the explicitly configured owner, never a chat learned from arbitrary updates.
+     const owner=String(process.env.FNS_TELEGRAM_CHAT_ID||"");
+     if(process.env.FNS_SUNO_OAUTH_PILOT!=="1"||!owner||msg?.chat?.type!=="private"||msgChat!==owner||String(msg?.from?.id||"")!==owner)continue;
+     try{
+      const pilot=createSunoPilot({redis:redisState,secret:process.env.FNS_SECRET});
+      if(sunoCmd[1].toLowerCase()==="connect"){
+       const url=await pilot.begin();
+       await telegramSend(msgChat,"Suno — collegamento sperimentale di sola lettura. Autorizza entro 10 minuti. Non inoltrare il pulsante.",[[{text:"Collega Suno",url}]]);
+      }else{
+       const check=await pilot.mcpCheck(true);
+       await telegramSend(msgChat,"Suno — rinnovo OAuth e MCP verificati. Strumenti trovati: "+check.toolCount+". Speech rilevato: "+(check.speechTool?"sì":"no")+". Nessun credito consumato.");
+      }
+     }catch(e){await telegramSend(msgChat,"Suno — verifica non riuscita. Nessuna generazione avviata. "+(/^(Suno HTTP \d{3}|Suno discovery incompatible|Suno not connected|Suno OAuth busy|Unsupported Suno client registration)$/.test(e.message)?e.message:"Controllo tecnico non riuscito."));}
+     continue;
+    }
     const reelCmd=msgText.match(/^\/(?:reel|archivio)(?:@\w+)?(?:\s+(.+))?$/i);
     if(reelCmd){
      const query=String(reelCmd[1]||"").trim();
@@ -2745,6 +2763,16 @@ const pump=worker(async(method,path,payload)=>{
 const server=http.createServer(async(req,res)=>{
  try{
   const u=new URL(req.url,"http://localhost");
+  if(req.method==="GET"&&u.pathname==="/oauth/suno/callback"){
+   const reply=(status,message)=>{res.writeHead(status,{"content-type":"text/plain; charset=utf-8","cache-control":"no-store","referrer-policy":"no-referrer","x-content-type-options":"nosniff","content-security-policy":"default-src 'none'"});res.end(message);};
+   if(process.env.FNS_SUNO_OAUTH_PILOT!=="1"||!process.env.FNS_TELEGRAM_CHAT_ID)return reply(404,"Non disponibile.");
+   try{
+    if(u.searchParams.has("error"))return reply(400,"Autorizzazione non completata. Riparti da Telegram.");
+    const pilot=createSunoPilot({redis:redisState,secret:process.env.FNS_SECRET});
+    await pilot.complete({state:u.searchParams.get("state"),code:u.searchParams.get("code")});
+    return reply(200,"Collegamento Suno salvato. Torna su Telegram e invia /suno_check per verificare il rinnovo e il server MCP. Nessuna generazione è stata abilitata.");
+   }catch{return reply(400,"Autorizzazione non completata. Riparti da Telegram.");}
+  }
   if(req.method==="GET"&&u.pathname==="/oauth/tiktok"){
    const key=process.env.TIKTOK_CLIENT_KEY,secret=process.env.TIKTOK_CLIENT_SECRET;
    if(!key||!secret)return html(res,503,"TikTok non configurato","Mancano le credenziali TikTok sul server.");
