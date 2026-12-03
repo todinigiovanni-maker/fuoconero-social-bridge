@@ -47,7 +47,19 @@ export async function discovery(fetcher=fetch) {
 }
 function validateToken(t,previous) {
  if(typeof t?.access_token!=="string"||!t.access_token||String(t.token_type||"Bearer").toLowerCase()!=="bearer")throw new Error("Invalid token response");
- if(t.scope&&t.scope.split(/\s+/).some(x=>!scope.split(" ").includes(x)))throw new Error("Unexpected OAuth permission");
+ // OAuth scope is space-delimited; trim formatting whitespace and reject unknown grants.
+ if(t.scope!==undefined&&t.scope!==null){
+  if(typeof t.scope!=="string")throw new Error("Unexpected OAuth permission");
+  const granted=t.scope.trim().split(/\s+/).filter(Boolean);
+  const permitted=new Set(scope.split(" "));
+  const extras=[...new Set(granted.filter(x=>!permitted.has(x)))];
+  if(extras.length){
+   // Only report recognized, non-secret scope identifiers. Never log raw token data.
+   const known=new Set(["read_profile","read_music","library:search","library:write","credits:spend","download","generate_music","profile:write","create:read","create:search","create:generate","create:upload","create:playback","catalog:read","catalog:sync","catalog:link","studio:write","telemetry:write","session:create"]);
+   console.warn("SUNO OAuth extra grants:",extras.filter(x=>known.has(x)).join(" ")||"(none recognized)","unrecognized count:",extras.filter(x=>!known.has(x)).length);
+   throw new Error("Unexpected OAuth permission");
+  }
+ }
  const refreshToken=t.refresh_token||previous?.refresh_token;
  if(!refreshToken)throw new Error("Offline token unavailable");
  return {access_token:t.access_token,refresh_token:refreshToken,expires_at:Date.now()+1000*(Number(t.expires_in)||300)};
