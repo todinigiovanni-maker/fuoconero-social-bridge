@@ -1,0 +1,17 @@
+name: Suno OAuth pilot checks
+on:
+  push:
+    branches: ["experiment/suno-official-oauth"]
+permissions:
+  contents: read
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --check server.js
+      - run: node --test experiments/suno-official-oauth.test.js experiments/suno-render-pilot.test.js
