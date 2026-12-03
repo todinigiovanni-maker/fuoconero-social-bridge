@@ -1082,6 +1082,52 @@ async function resendFiondeOnce(){
 }
 setTimeout(()=>void resendFiondeOnce(),10000);
 
+async function startOfficialPoetry(state,post,poem){
+ const id=String(post.id),pipeline=state.poetry_pipeline??{},rendered=new Set((state.poetry_rendered||[]).map(String));
+  // Reserve durably before the metered call. Never replay an uncertain creation automatically.
+  const r=redisState();if(!r)throw new Error("Redis required for official poetry");
+  if(r.status==="wait")await r.connect();
+  const reservation="fuoconero:suno:poetry:reservation:v1:"+id;
+  if(!(await r.set(reservation,"reserved","NX")))return;
+  pipeline[id]={post_id:Number(post.id),title:post.title,provider:"official",status:"official_starting",created_at:Date.now(),updated_at:Date.now()};
+  state.poetry_pipeline=pipeline;await saveAutoState(state);
+  try{
+   const result=await officialPoetryClient().createPoetry({postId:Number(post.id),title:post.title,script:poem});
+   if(result.existing){
+    pipeline[id].status="existing_audio";rendered.add(id);
+    rememberPoetryHistory(state,post.id,post.title,"existing_audio",{dedupe_source:"official_suno_library"});
+    state.poetry_rendered=[...rendered].slice(-1000);await saveAutoState(state);return;
+   }
+   Object.assign(pipeline[id],{status:"running",task_id:"official:"+id,clip_ids:result.ids,updated_at:Date.now()});
+   rememberPoetryHistory(state,post.id,post.title,"running",{source:"official_suno",clip_ids:result.ids});
+   await saveAutoState(state);
+   await telegramNotify("🎙️ Suno ufficiale — "+post.title+"\nRecitazione in preparazione. Nessuna pubblicazione senza approvazione.");
+  }catch(e){
+   pipeline[id].status="official_uncertain";pipeline[id].last_error="Verifica manuale necessaria";await saveAutoState(state);
+   console.warn("Official Suno poetry stopped for review",id);
+   await telegramNotify("⚠️ Suno ufficiale — "+post.title+"\nGenerazione bloccata per verifica. Non ritento automaticamente per evitare doppioni o spese.");
+  }
+
+}
+async function testOfficialPoetry(postId){
+ if(autoReelBusy||autoPoetryPollBusy)throw new Error("Coda occupata: nessuna generazione avviata");
+ autoReelBusy=true;
+ try{
+  const state=await autoState(),pipeline=state.poetry_pipeline??{};
+  if(Object.values(pipeline).some(x=>x&&["running","generated","approved","approving","render_queued","official_starting","official_uncertain"].includes(String(x.status))))throw new Error("Esiste una poesia in lavorazione o in attesa: completa prima quella");
+  const post=await publishedPostById(postId);
+  if(!post||!(post.categories||[]).map(Number).includes(14831))throw new Error("Poesia pubblicata non trovata");
+  if(pipeline[String(postId)]||(state.poetry_rendered||[]).map(String).includes(String(postId))||AUTO_POETRY_MANUAL_DONE.has(postId)||poetryHistoryEvidence(state,post))throw new Error("Poesia già presente nella cronologia: test annullato per evitare doppioni");
+  const audio=await poetryAudioStatus(postId,{strict:true});
+  if(audio.status!=="missing"||audio.audio_url||audio.drive_file_id)throw new Error("Audio già presente o stato non certo");
+  const poem=await publishedPoemText(postId,{strict:true});
+  if(!poem||poem.length<20||poem.length>4800)throw new Error("Testo non adatto o contiene media");
+  await officialPoetryClient().mcpCheck(false,{mode:"poetry",verifyProfile:true});
+  state.poetry_pipeline=pipeline;state.poetry_last_proposal_at=Date.now();
+  await startOfficialPoetry(state,post,poem);
+ }finally{autoReelBusy=false;}
+}
+
 async function autoPoetryBranch(state){
  const pipeline=(state.poetry_pipeline&&typeof state.poetry_pipeline==="object")?state.poetry_pipeline:{};
  const rendered=new Set(Array.isArray(state.poetry_rendered)?state.poetry_rendered.map(String):[]);
@@ -1304,32 +1350,7 @@ async function autoPoetryBranch(state){
   await telegramNotify("⏭️ Fuoconero Social — poesia saltata\n"+post.title+"\n\nTesto troppo lungo per la generazione automatica ("+poem.length+" caratteri; limite API 5000). Cercherò automaticamente la prossima poesia adatta.");
   return;
  }
- if(officialPoetryEnabled()){
-  // Reserve durably before the metered call. Never replay an uncertain creation automatically.
-  const r=redisState();if(!r)throw new Error("Redis required for official poetry");
-  if(r.status==="wait")await r.connect();
-  const reservation="fuoconero:suno:poetry:reservation:v1:"+id;
-  if(!(await r.set(reservation,"reserved","NX")))return;
-  pipeline[id]={post_id:Number(post.id),title:post.title,provider:"official",status:"official_starting",created_at:Date.now(),updated_at:Date.now()};
-  state.poetry_pipeline=pipeline;await saveAutoState(state);
-  try{
-   const result=await officialPoetryClient().createPoetry({postId:Number(post.id),title:post.title,script:poem});
-   if(result.existing){
-    pipeline[id].status="existing_audio";rendered.add(id);
-    rememberPoetryHistory(state,post.id,post.title,"existing_audio",{dedupe_source:"official_suno_library"});
-    state.poetry_rendered=[...rendered].slice(-1000);await saveAutoState(state);return;
-   }
-   Object.assign(pipeline[id],{status:"running",task_id:"official:"+id,clip_ids:result.ids,updated_at:Date.now()});
-   rememberPoetryHistory(state,post.id,post.title,"running",{source:"official_suno",clip_ids:result.ids});
-   await saveAutoState(state);
-   await telegramNotify("🎙️ Suno ufficiale — "+post.title+"\nRecitazione in preparazione. Nessuna pubblicazione senza approvazione.");
-  }catch(e){
-   pipeline[id].status="official_uncertain";pipeline[id].last_error="Verifica manuale necessaria";await saveAutoState(state);
-   console.warn("Official Suno poetry stopped for review",id);
-   await telegramNotify("⚠️ Suno ufficiale — "+post.title+"\nGenerazione bloccata per verifica. Non ritento automaticamente per evitare doppioni o spese.");
-  }
-  return;
- }
+ if(officialPoetryEnabled()){await startOfficialPoetry(state,post,poem);return;}
  const created=await sunoCreateMusic({
   title:post.title,prompt:poem,
   tags:"spoken word, Italian male voice, poetry recital, dark ambient, intimate, slow, expressive narration, no singing, no melodic vocal, natural pauses, emotional but restrained",
@@ -1746,6 +1767,19 @@ async function telegramApprovalTick(){
    telegramOffset=Math.max(telegramOffset,(Number(update.update_id)||0)+1);
    const msg=update?.message,msgChat=String(msg?.chat?.id||""),msgText=String(msg?.text||"").trim();
    if(msg&&msgChat===allowed){
+    const testCmd=msgText.match(/^\/suno_test(?:@\w+)?\s+5384$/i);
+    if(testCmd){
+     const owner=String(process.env.FNS_TELEGRAM_CHAT_ID||"");
+     if(process.env.FNS_SUNO_OAUTH_PILOT!=="1"||!owner||msg?.chat?.type!=="private"||msgChat!==owner||String(msg?.from?.id||"")!==owner)continue;
+     try{
+      await testOfficialPoetry(5384);
+     }catch(e){
+      const msg=String(e?.message||"");
+      const safe=/^(Coda occupata|Esiste una poesia|Poesia pubblicata|Poesia già|Audio già|Testo non|Suno not connected|Suno profile mismatch|Expected Suno Pro plan missing)/.test(msg)?msg:"Controllo non riuscito. Nessun nuovo tentativo automatico.";
+      await telegramSend(msgChat,"Test poesia: "+safe);
+     }
+     continue;
+    }
     const sunoCmd=msgText.match(/^\/suno_(connect|check|poetry|poetry_check)(?:@\w+)?$/i);
     if(sunoCmd){
      const owner=String(process.env.FNS_TELEGRAM_CHAT_ID||"");
