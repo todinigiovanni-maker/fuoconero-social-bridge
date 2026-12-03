@@ -198,7 +198,12 @@ async function safePublishWorkerTick(label=""){
 }
 async function cleanupPublishedJob(jobId,storageId,meta={}){
  if(!jobId||!storageId)return false;
- for(let attempt=0;attempt<40;attempt++){
+ // Meta can confirm publication more than an hour after accepting the upload.
+ // 241 checks at 15s + 240*30s give at least a two-hour window.
+ // A definitive destination error still exits immediately; no upload is retried.
+ const maxConfirmationChecks=241;
+ console.log("CLEANUP confirmation window",jobId,"at least 120 minutes");
+ for(let attempt=0;attempt<maxConfirmationChecks;attempt++){
   await sleep(attempt===0?15000:30000);
   const job=await wp("GET","/jobs/"+encodeURIComponent(jobId));
   if(job.status===429){console.warn("CLEANUP status rate limited",jobId);continue;}
@@ -254,7 +259,7 @@ async function cleanupPublishedJob(jobId,storageId,meta={}){
   return true;
  }
  console.warn("CLEANUP retained after timeout",jobId);
- if(meta.notify!==false)await telegramNotify("⚠️ Fuoconero Social\\nNon ho ancora la conferma finale di tutti i social per "+(meta.title||jobId)+". Il file resta su Drive.");
+ if(meta.notify!==false)await telegramNotify("⚠️ Fuoconero Social\\nDopo almeno due ore manca ancora la conferma finale di uno o più social per "+(meta.title||jobId)+". Il file resta su Drive.");
  return false;
 }
 
