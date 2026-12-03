@@ -1,4 +1,4 @@
-// Read-only Suno MCP OAuth pilot. No generation/download/publish functions.
+// Suno MCP OAuth pilot and restricted poetry operations. No publication tools.
 import { randomBytes, createHash, createCipheriv, createDecipheriv } from "node:crypto";
 const issuer = "https://studio-api-prod.suno.com/api/v2/external/oauth";
 const resource = "https://api.suno.com/mcp";
@@ -26,8 +26,8 @@ export function unseal(value, secret, purpose) {
  c.setAAD(Buffer.from(purpose));c.setAuthTag(dec(tag));
  return JSON.parse(Buffer.concat([c.update(dec(data)),c.final()]).toString("utf8"));
 }
-async function request(url, init={}, fetcher=fetch) {
- const r=await fetcher(url,{...init,redirect:"error",signal:AbortSignal.timeout(20000)});
+async function request(url, init={}, fetcher=fetch, timeout=20000) {
+ const r=await fetcher(url,{...init,redirect:"error",signal:AbortSignal.timeout(timeout)});
  if(!r.ok) throw new Error("Suno HTTP "+r.status);
  return r;
 }
@@ -141,14 +141,14 @@ export function createPilot({redis,secret,fetcher=fetch}) {
    return t.access_token;
   });
  }
- async function mcpCheck(forceRefresh=false,{mode="read",verifyProfile=false}={}) {
+ async function mcpSession(forceRefresh=false,{mode="read",verifyProfile=false,operation=null}={}) {
   const token=await refreshAccess(forceRefresh,mode);
   let session,version="2025-06-18",id=0;
   async function call(method,params,notification=false) {
    const headers={Authorization:"Bearer "+token,"Content-Type":"application/json",Accept:"application/json, text/event-stream","MCP-Protocol-Version":version};
    if(session)headers["Mcp-Session-Id"]=session;
    const msg={jsonrpc:"2.0",method,params};if(!notification)msg.id=++id;
-   const res=await request(resource,{method:"POST",headers,body:JSON.stringify(msg)},fetcher);
+   const res=await request(resource,{method:"POST",headers,body:JSON.stringify(msg)},fetcher,method==="tools/call"?65000:20000);
    session=res.headers.get("mcp-session-id")||session;
    if(notification){await res.body?.cancel();return null;}
    let body;
@@ -168,10 +168,9 @@ export function createPilot({redis,secret,fetcher=fetch}) {
   await call("notifications/initialized",{},true);
   const names=[];let cursor;for(let p=0;p<10;p++){const page=await call("tools/list",cursor?{cursor}:{});if(!Array.isArray(page.tools))throw new Error("MCP tools list invalid");names.push(...page.tools.map(x=>x.name));cursor=page.nextCursor;if(!cursor)break;}
   const summary={toolCount:names.length,readAccountTool:names.some(n=>/account[-_]usage/i.test(n)),speechTool:names.some(n=>/speech[-_]create/i.test(n))};
-  if(!verifyProfile)return summary;
-  function findTool(pattern){const name=names.find(n=>pattern.test(n));if(!name)throw new Error("Required Suno read tool missing");return name;}
+  if(!verifyProfile&&!operation)return summary;
+  function findTool(pattern){const name=names.find(n=>pattern.test(n));if(!name)throw new Error("Required Suno tool missing");return name;}
   function unpack(result){
-   if(result.isError)throw new Error("Suno read tool failed");
    if(result.structuredContent&&typeof result.structuredContent==="object")return result.structuredContent;
    for(const item of result.content||[]){if(item.type==="text"){try{return JSON.parse(item.text);}catch{}}}
    throw new Error("Unrecognized Suno read response");
@@ -183,8 +182,63 @@ export function createPilot({redis,secret,fetcher=fetch}) {
   const a=usage.suno_account;
   if(!a||a.plan?.name!=="Pro Plan")throw new Error("Expected Suno Pro plan missing");
   if(!Number.isFinite(a.credits_remaining)||!Number.isFinite(a.download_credits_remaining))throw new Error("Suno credit balance unavailable");
-  return {...summary,handle,plan:a.plan.name,credits:a.credits_remaining,downloads:a.download_credits_remaining,mode};
+  const profile={...summary,handle,plan:a.plan.name,credits:a.credits_remaining,downloads:a.download_credits_remaining,mode};
+  if(!operation)return profile;
+  if(mode!=="poetry")throw new Error("Poetry consent required");
+  const invoke=async(name,args)=>{
+   const pattern=new RegExp("^(?:suno[-_])?"+name.replaceAll("-","[-_]")+"$","i");
+   const result=await call("tools/call",{name:findTool(pattern),arguments:args});
+   const data=unpack(result);
+   if(result.isError&&data.status!=="requires_credit"&&data.reason!=="requires_credit")throw new Error("Suno poetry tool failed: "+name);
+   return data;
+  };
+  return operation({profile,invoke});
 
  }
- return {begin,complete,mcpCheck};
+ async function mcpCheck(forceRefresh=false,options={}) {
+  return mcpSession(forceRefresh,{mode:options.mode||"read",verifyProfile:options.verifyProfile===true});
+ }
+ function clipId(value){if(typeof value!=="string"||!/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(value))throw new Error("Invalid Suno clip ID");return value;}
+ function titleKey(value){return String(value||"").normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim();}
+ async function createPoetry({postId,title,script}){
+  if(!Number.isSafeInteger(postId)||postId<1||typeof title!=="string"||!title.trim()||title.length>256||typeof script!=="string"||script.length<20||script.length>4800)throw new Error("Invalid poetry input");
+  return mcpSession(false,{mode:"poetry",verifyProfile:true,operation:async({profile,invoke})=>{
+   // A conservative floor; never buy credits or proceed if download quota is exhausted.
+   if(profile.credits<30||profile.downloads<1)throw new Error("Suno credits below safety reserve");
+   const target=titleKey(title);let cursor;const visited=new Set();
+   for(let n=0;n<100;n++){
+    const page=await invoke("library-list",{limit:50,...(cursor?{cursor}:{})});
+    if(!Array.isArray(page.items))throw new Error("Suno library response invalid");
+    if(page.items.some(x=>titleKey(x.title)===target))return {existing:true};
+    cursor=page.next_cursor;if(!cursor)break;
+    if(visited.has(cursor)||n===99)throw new Error("Suno library scan incomplete");
+    visited.add(cursor);
+   }
+   const result=await invoke("speech-create",{title,script,backing_music:true,style:"Italian spoken-word poetry, mature warm male narrator, clear diction, natural pauses, restrained emotion, subtle instrumental music, no singing",idempotency_key:"fuoconero-wp-poetry-v1-"+postId});
+   const ids=(Array.isArray(result.clip_ids)?result.clip_ids:result.id?[result.id]:[]).map(clipId);
+   if(!ids.length||ids.length>2||new Set(ids).size!==ids.length)throw new Error("Unexpected Suno generation response; review library before retry");
+   return {ids};
+  }});
+ }
+ async function waitPoetry(ids){
+  if(!Array.isArray(ids)||!ids.length||ids.length>2)throw new Error("Invalid Suno clip list");ids=ids.map(clipId);
+  return mcpSession(false,{mode:"poetry",verifyProfile:true,operation:async({invoke})=>{
+   const result=await invoke("audio-wait",{ids,until:"complete"});
+   const clips=Array.isArray(result.clips)?result.clips:ids.length===1?[result]:[];
+   if(clips.length!==ids.length||clips.some((c,i)=>c.id!==ids[i]))throw new Error("Unexpected Suno clip status");
+   return clips.map(c=>({id:c.id,status:String(c.status||"pending"),song_url:typeof c.song_url==="string"&&c.song_url==="https://suno.com/song/"+c.id?c.song_url:null,duration:Number(c.metadata?.duration)||null}));
+  }});
+ }
+ async function downloadPoetry(id,confirm=false){
+  id=clipId(id);
+  return mcpSession(false,{mode:"poetry",verifyProfile:true,operation:async({invoke})=>{
+   const result=await invoke("audio-download",{id,format:"mp3",...(confirm===true?{confirm:true}:{})});
+   if(result.status==="requires_credit"||result.reason==="requires_credit")return {status:"requires_credit"};
+   if(result.status==="processing")return {status:"processing"};
+   const url=new URL(result.url||"");
+   if(url.protocol!=="https:"||url.username||url.password||!/(^|\.)suno\.(ai|com)$/.test(url.hostname)&&!/(^|\.)amazonaws\.com$/.test(url.hostname))throw new Error("Unexpected Suno download URL");
+   return {status:"ready",url:url.href};
+  }});
+ }
+ return {begin,complete,mcpCheck,createPoetry,waitPoetry,downloadPoetry};
 }

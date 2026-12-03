@@ -43,6 +43,8 @@ function auth(method,signRoute,raw){
  const sig=crypto.createHmac("sha256",Buffer.from(secret,"hex")).update(canonical).digest("hex");
  return {"Content-Type":"application/json","X-FNS-Key":key,"X-FNS-Timestamp":ts,"X-FNS-Nonce":nonce,"X-FNS-Signature":sig};
 }
+function officialPoetryEnabled(){return process.env.FNS_SUNO_POETRY_PROVIDER==="official";}
+function officialPoetryClient(){return createSunoPilot({redis:redisState,secret:process.env.FNS_SECRET});}
 async function sunoCredits(){
  const apiKey=process.env.SUNO_API_KEY;
  if(!apiKey) throw new Error("SUNO_API_KEY not configured");
@@ -567,25 +569,35 @@ function poemTextFromHtml(html=""){
   .replace(/\n{3,}/g,"\n\n")
   .trim();
 }
-async function publishedPoemText(postId){
+async function publishedPoemText(postId,{strict=false}={}){
  const u=new URL(BASE+"/wp-json/wp/v2/posts/"+encodeURIComponent(postId));
  u.searchParams.set("context","view");u.searchParams.set("_fields","id,status,content");
  const r=await fetch(u,{headers:{"user-agent":"FuoconeroSocialBridge/0.4.25"},signal:AbortSignal.timeout(30000)});
  if(!r.ok)throw new Error("WordPress poem content HTTP "+r.status);
  const p=await r.json();
  const html=p?.content?.rendered||p?.content||"";
+ if(strict){
+  // Media anywhere in the post can be a legacy recording, not just official metadata.
+  if(/<audio\b|<video\b|wp:audio|wp:video|\.(?:mp3|wav|m4a|ogg|mp4)(?:[?&#"'<\s]|$)|(?:suno\.com|suno\.ai|soundcloud\.com|spotify\.com|youtu\.be|youtube\.com|audio\.com|vimeo\.com|archive\.org|bandcamp\.com)/i.test(String(html)))return null;
+  // Do not narrate an editorial note, caption, or a non-poem accidentally filed as poetry.
+  const marked=poetryHtmlFromPost(html);
+  const candidate=poemTextFromHtml(marked);
+  if(marked===html&&(/<iframe\b|<embed\b|<object\b|<figcaption\b|<a\b|<h[1-6]\b|<table\b/i.test(String(html))||candidate.split("\n").filter(x=>x.trim()).length<4||candidate.split("\n").some(x=>x.length>180)))return null;
+ }
  const poemHtml=poetryHtmlFromPost(html);
  const text=poemTextFromHtml(poemHtml);
  console.log("AUTO_POETRY extracted chars",postId,text.length,poemHtml!==html?"marked-block":"full-post");
  return text;
 }
-async function poetryAudioStatus(postId){
+async function poetryAudioStatus(postId,{strict=false}={}){
  try{
   const r=await wp("GET","/reel-maker/article/"+encodeURIComponent(postId)+"/audio");
+  if(strict&&(r.status<200||r.status>=300||!r?.data?.poetry_audio||typeof r.data.poetry_audio.status!=="string"))throw new Error("Poetry audio status unavailable");
   const a=r?.data?.poetry_audio||{};
   return {status:String(a.status||"missing").toLowerCase(),audio_url:String(a.audio_url||""),drive_file_id:String(a.drive_file_id||""),revision:String(a.revision||"")};
  }catch(e){
   console.warn("AUTO_POETRY audio lookup failed",postId,e.message);
+  if(strict)throw e;
   return {status:"missing",audio_url:"",drive_file_id:"",revision:""};
  }
 }
@@ -989,7 +1001,13 @@ async function autoPoetryPollTick(){
   const state=await autoState(),pipeline=(state.poetry_pipeline&&typeof state.poetry_pipeline==="object")?state.poetry_pipeline:{};
   const entry=Object.entries(pipeline).find(([,x])=>x&&x.status==="running"&&x.task_id);
   if(!entry)return;
-  const [postId,rec]=entry,t=await sunoTask(rec.task_id),payload=t.data;
+  const [postId,rec]=entry;
+  let payload;
+  if(rec.provider==="official"){
+   const clips=await officialPoetryClient().waitPoetry(rec.clip_ids);
+   payload={data:clips.map(c=>({clip_id:c.id,state:c.status==="complete"?"succeeded":c.status==="error"?"failed":"running",audio_url:c.song_url,duration:c.duration}))};
+   if(clips.some(c=>c.status==="complete"&&!c.song_url))throw new Error("Official preview URL missing");
+  }else payload=(await sunoTask(rec.task_id)).data;
   const rawSongs=Array.isArray(payload?.data)?payload.data:[];
   const states=rawSongs.map(s=>String(s?.state||"").toLowerCase()).filter(Boolean);
   const status=states.length?(states.every(s=>s==="succeeded")?"succeeded":states.some(s=>s==="failed")?"failed":"running"):String(payload?.state||payload?.status||"").toLowerCase();
@@ -1116,7 +1134,7 @@ async function autoPoetryBranch(state){
  }
 
  // If one poem is already in-flight or awaiting approval, only inspect that one.
- const waitingEntry=Object.entries(pipeline).find(([,x])=>x&&["running","generated","approved"].includes(String(x.status||"")));
+ const waitingEntry=Object.entries(pipeline).find(([,x])=>x&&(["running","generated","approved"].includes(String(x.status||""))||(x.provider==="official"&&["approving","render_queued","official_starting","official_uncertain"].includes(String(x.status||"")))));
  if(waitingEntry){
   const [id,rec]=waitingEntry;
   if(rec.status==="approved"&&/^https:\/\//i.test(String(rec.selected_audio_url||""))){
@@ -1171,16 +1189,16 @@ async function autoPoetryBranch(state){
   console.log("AUTO_POETRY waiting",id,rec.status,rec.title||"");
   // A generated poem is only waiting for Gianni's choice on Telegram.
   // It must not block the next hourly proposal; dedupe guards prevent repeats.
-  if(rec.status!=="generated")return;
+  if(rec.status!=="generated"||officialPoetryEnabled()||rec.provider==="official")return;
   console.log("AUTO_POETRY generated pending choice — allowing next hourly proposal");
  }
 
  // Human-friendly pacing: new poetry proposals are at most hourly and sleep overnight.
  // Existing approvals/renders can still be processed immediately; this gate only affects NEW poems.
- const poetryMinIntervalMs=Math.max(30,Number(process.env.FNS_AUTO_POETRY_MIN_INTERVAL_MINUTES)||60)*60*1000;
- const romeHour=Number(new Intl.DateTimeFormat("en-GB",{timeZone:"Europe/Rome",hour:"2-digit",hour12:false}).format(new Date()));
- const quietStart=Math.max(0,Math.min(23,Number(process.env.FNS_AUTO_POETRY_QUIET_START_HOUR)||23));
- const quietEnd=Math.max(0,Math.min(23,Number(process.env.FNS_AUTO_POETRY_QUIET_END_HOUR)||8));
+ const poetryMinIntervalMs=(officialPoetryEnabled()?120:Math.max(30,Number(process.env.FNS_AUTO_POETRY_MIN_INTERVAL_MINUTES)||60))*60*1000;
+ const romeHour=Number(new Intl.DateTimeFormat("en-GB",{timeZone:"Europe/Rome",hour:"2-digit",hourCycle:"h23"}).format(new Date()));
+ const quietStart=officialPoetryEnabled()?0:Math.max(0,Math.min(23,Number(process.env.FNS_AUTO_POETRY_QUIET_START_HOUR)||23));
+ const quietEnd=officialPoetryEnabled()?8:Math.max(0,Math.min(23,Number(process.env.FNS_AUTO_POETRY_QUIET_END_HOUR)||8));
  const inQuietHours=quietStart>quietEnd?(romeHour>=quietStart||romeHour<quietEnd):(romeHour>=quietStart&&romeHour<quietEnd);
  if(inQuietHours){
   console.log("AUTO_POETRY quiet hours",romeHour,"Europe/Rome — no new poetry proposal");
@@ -1198,6 +1216,7 @@ async function autoPoetryBranch(state){
   for(const candidate of batch||[]){
    const candidateId=String(candidate.id);
    if(rendered.has(candidateId)||AUTO_POETRY_MANUAL_DONE.has(Number(candidate.id))||pipeline[candidateId])continue;
+   if(officialPoetryEnabled()&&poetryTitleKey(candidate.title)==="l ultimo graffio")continue;
    const evidence=poetryHistoryEvidence(state,candidate);
    if(evidence){
     rendered.add(candidateId);
@@ -1250,7 +1269,7 @@ async function autoPoetryBranch(state){
  const id=String(post.id);
  // Reserve this hourly slot as soon as a candidate is selected, even if it is later skipped.
  state.poetry_last_proposal_at=now;
- const audio=await poetryAudioStatus(post.id);
+ const audio=await poetryAudioStatus(post.id,{strict:officialPoetryEnabled()});
  if(audio.status==="approved"&&/^https:\/\//i.test(audio.audio_url)){
   const {scenes,publication}=await checkedAutoPackage(post,"poesie");
   const payload={
@@ -1269,7 +1288,11 @@ async function autoPoetryBranch(state){
   state.poetry_pipeline=pipeline;return;
  }
 
- const poem=await publishedPoemText(post.id);
+ if(officialPoetryEnabled()&&(audio.status!=="missing"||audio.audio_url||audio.drive_file_id)){
+  console.warn("AUTO_POETRY existing or uncertain audio skipped",post.id);
+  return;
+ }
+ const poem=await publishedPoemText(post.id,{strict:officialPoetryEnabled()});
  if(!poem||poem.length<20){
   console.warn("AUTO_POETRY empty poem",post.id);
   rendered.add(id);state.poetry_rendered=[...rendered].slice(-1000);state.poetry_pipeline=pipeline;return;
@@ -1279,6 +1302,32 @@ async function autoPoetryBranch(state){
   pipeline[id]={post_id:Number(post.id),title:post.title,status:"skipped_too_long",chars:poem.length,updated_at:Date.now()};
   rendered.add(id);state.poetry_pipeline=pipeline;state.poetry_rendered=[...rendered].slice(-1000);await saveAutoState(state);
   await telegramNotify("⏭️ Fuoconero Social — poesia saltata\n"+post.title+"\n\nTesto troppo lungo per la generazione automatica ("+poem.length+" caratteri; limite API 5000). Cercherò automaticamente la prossima poesia adatta.");
+  return;
+ }
+ if(officialPoetryEnabled()){
+  // Reserve durably before the metered call. Never replay an uncertain creation automatically.
+  const r=redisState();if(!r)throw new Error("Redis required for official poetry");
+  if(r.status==="wait")await r.connect();
+  const reservation="fuoconero:suno:poetry:reservation:v1:"+id;
+  if(!(await r.set(reservation,"reserved","NX")))return;
+  pipeline[id]={post_id:Number(post.id),title:post.title,provider:"official",status:"official_starting",created_at:Date.now(),updated_at:Date.now()};
+  state.poetry_pipeline=pipeline;await saveAutoState(state);
+  try{
+   const result=await officialPoetryClient().createPoetry({postId:Number(post.id),title:post.title,script:poem});
+   if(result.existing){
+    pipeline[id].status="existing_audio";rendered.add(id);
+    rememberPoetryHistory(state,post.id,post.title,"existing_audio",{dedupe_source:"official_suno_library"});
+    state.poetry_rendered=[...rendered].slice(-1000);await saveAutoState(state);return;
+   }
+   Object.assign(pipeline[id],{status:"running",task_id:"official:"+id,clip_ids:result.ids,updated_at:Date.now()});
+   rememberPoetryHistory(state,post.id,post.title,"running",{source:"official_suno",clip_ids:result.ids});
+   await saveAutoState(state);
+   await telegramNotify("🎙️ Suno ufficiale — "+post.title+"\nRecitazione in preparazione. Nessuna pubblicazione senza approvazione.");
+  }catch(e){
+   pipeline[id].status="official_uncertain";pipeline[id].last_error="Verifica manuale necessaria";await saveAutoState(state);
+   console.warn("Official Suno poetry stopped for review",id);
+   await telegramNotify("⚠️ Suno ufficiale — "+post.title+"\nGenerazione bloccata per verifica. Non ritento automaticamente per evitare doppioni o spese.");
+  }
   return;
  }
  const created=await sunoCreateMusic({
@@ -1546,6 +1595,7 @@ async function telegramArchiveRender(post,mode,chatId,selectedCategory=null){
     return;
    }
    if(!pipeline[String(post.id)]){
+    if(officialPoetryEnabled()){await telegramSend(chatId,"🎙️ La generazione ufficiale Suno viene gestita dalla coda delle poesie. Nessun audio sarà richiesto al vecchio servizio.");return;}
     const poem=await publishedPoemText(post.id);
     if(!poem||poem.length<20||poem.length>4800){
      await telegramSend(chatId,"⚠️ Non posso avviare la recitazione automatica di questa poesia: testo non disponibile o troppo lungo.");
@@ -1831,15 +1881,35 @@ async function telegramApprovalTick(){
     continue;
    }
 
-   const poetryPick=data.match(/^poetrypick:(\d+):([12])$/);
+   const poetryPick=data.match(/^(poetrypick|poetrydl):(\d+):([12])$/);
    if(poetryPick){
-    const postId=Number(poetryPick[1]),choice=Number(poetryPick[2]);
+    const creditConsent=poetryPick[1]==="poetrydl",postId=Number(poetryPick[2]),choice=Number(poetryPick[3]);
     try{
      const state=await autoState();
      const pipeline=(state.poetry_pipeline&&typeof state.poetry_pipeline==="object")?state.poetry_pipeline:{};
      const rec=pipeline[String(postId)];
      if(!rec||!Array.isArray(rec.songs)||!rec.songs[choice-1]?.audio_url)throw new Error("versione audio non disponibile");
      const selected=rec.songs[choice-1];
+     let sourceUrl=selected.audio_url;
+     if(rec.provider==="official"){
+      const owner=String(process.env.FNS_TELEGRAM_CHAT_ID||"");
+      if(!owner||String(q.from?.id||"")!==owner||rec.status!=="generated")throw new Error("Scelta non disponibile");
+      if(creditConsent&&rec.download_credit_pending!==choice)throw new Error("Conferma download non valida");
+      // Consume the one-use consent before making a potentially metered call.
+      if(creditConsent){delete rec.download_credit_pending;await saveAutoState(state);}
+      const dl=await officialPoetryClient().downloadPoetry(selected.id,creditConsent);
+      if(dl.status==="requires_credit"){
+       rec.download_credit_pending=choice;await saveAutoState(state);
+       telegramHandled.delete(data);
+       await telegramAnswerCallback(token,q.id,"Serve un credito download.");
+       await telegramSend(chat,"Suno richiede un credito download per la versione "+choice+" di "+rec.title+". Vuoi spenderlo?",[[{text:"Conferma 1 credito download",callback_data:"poetrydl:"+postId+":"+choice}]]);
+       return;
+      }
+      if(dl.status==="processing"){
+       telegramHandled.delete(data);await telegramAnswerCallback(token,q.id,"Download in preparazione. Riprova VERSIONE "+choice+".");return;
+      }
+      sourceUrl=dl.url;delete rec.download_credit_pending;
+     }else if(creditConsent)throw new Error("Conferma non valida");
      rec.selected_index=choice;
      rec.selected_audio_url=selected.audio_url;
      rec.selected_audio_id=selected.id||null;
@@ -1851,7 +1921,7 @@ async function telegramApprovalTick(){
      await saveAutoState(state);
      try{
       const saved=await wp("POST","/reel-maker/article/"+encodeURIComponent(postId)+"/audio",{
-       approved:true,audio_url:selected.audio_url,drive_file_id:"",audio_source:"suno"
+       approved:true,audio_url:sourceUrl,drive_file_id:"",audio_source:"suno"
       });
       const official=saved?.data?.poetry_audio;
       if(saved.status<200||saved.status>=300||official?.status!=="approved"||!/^https:\/\//i.test(String(official?.audio_url||""))){
