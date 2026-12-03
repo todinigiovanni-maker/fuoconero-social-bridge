@@ -1082,6 +1082,32 @@ async function resendFiondeOnce(){
 }
 setTimeout(()=>void resendFiondeOnce(),10000);
 
+const pendingPoetryStatuses=new Set(["running","generated","approved","approving","render_queued","official_starting","official_uncertain"]);
+async function pendingPoetryQueue(){
+ const r=redisState();if(!r)throw new Error("Redis non disponibile");
+ if(r.status==="wait")await r.connect();
+ const raw=await r.get(STATE_REDIS_KEY);if(!raw)throw new Error("Coda non disponibile");
+ const state=JSON.parse(raw);
+ return Object.entries(state.poetry_pipeline||{}).filter(([id,x])=>/^\d+$/.test(id)&&x&&pendingPoetryStatuses.has(String(x.status)));
+}
+async function showPendingPoetry(chatId){
+ const entries=await pendingPoetryQueue();
+ if(!entries.length){await telegramSend(chatId,"Coda poesie libera. Puoi avviare /suno_test 5384.");return;}
+ for(const [id,rec] of entries.slice(0,10)){
+  const title=String(rec.title||("Post "+id)).slice(0,200);
+  const label={running:"generazione in corso",generated:"attende scelta audio",approved:"audio approvato, attende Reel",approving:"salvataggio audio in corso",render_queued:"Reel accodato",official_starting:"avvio generazione",official_uncertain:"richiede verifica"}[rec.status];
+  const post=await publishedPostById(Number(id)).catch(()=>null);
+  const songs=rec.status==="generated"&&Array.isArray(rec.songs)?rec.songs.slice(0,2).map((song,i)=>({song,i})).filter(x=>typeof x.song?.audio_url==="string"&&/^https:\/\//i.test(x.song.audio_url)):[];
+  const lines=songs.map(({song,i})=>"Versione "+(i+1)+": "+song.audio_url);
+  const buttons=songs.length?[songs.map(({i})=>({text:"✅ VERSIONE "+(i+1),callback_data:"poetrypick:"+id+":"+(i+1)})),[{text:"❌ SCARTA POESIA",callback_data:"poetryskip:"+id}]]:[];
+  if(post?.link)buttons.push([{text:"🔗 APRI POESIA",url:post.link}]);
+  await telegramSend(chatId,"Coda poesie — "+title+"\nID "+id+" · "+label+(rec.provider==="official"?" · Suno ufficiale":" · flusso precedente")+(lines.length?"\n\n"+lines.join("\n"):""),buttons.length?buttons:null);
+ }
+ if(entries.length>10)await telegramSend(chatId,"Altre "+(entries.length-10)+" poesie in attesa.");
+}
+// Read-only diagnostic: IDs and status only, no credentials or audio URLs.
+setTimeout(async()=>{try{const entries=await pendingPoetryQueue();console.log("SUNO POETRY QUEUE",JSON.stringify(entries.map(([id,r])=>({id,status:r.status,provider:r.provider==="official"?"official":"legacy",songs:Array.isArray(r.songs)?r.songs.length:0}))));}catch{console.warn("SUNO POETRY QUEUE unavailable");}},14000).unref();
+
 async function startOfficialPoetry(state,post,poem){
  const id=String(post.id),pipeline=state.poetry_pipeline??{},rendered=new Set((state.poetry_rendered||[]).map(String));
   // Reserve durably before the metered call. Never replay an uncertain creation automatically.
@@ -1114,7 +1140,7 @@ async function testOfficialPoetry(postId){
  autoReelBusy=true;
  try{
   const state=await autoState(),pipeline=state.poetry_pipeline??{};
-  if(Object.values(pipeline).some(x=>x&&["running","generated","approved","approving","render_queued","official_starting","official_uncertain"].includes(String(x.status))))throw new Error("Esiste una poesia in lavorazione o in attesa: completa prima quella");
+  if(Object.values(pipeline).some(x=>x&&pendingPoetryStatuses.has(String(x.status))))throw new Error("Esiste una poesia in lavorazione o in attesa: invia /suno_queue per vedere quale e recuperare i pulsanti.");
   const post=await publishedPostById(postId);
   if(!post||!(post.categories||[]).map(Number).includes(14831))throw new Error("Poesia pubblicata non trovata");
   if(pipeline[String(postId)]||(state.poetry_rendered||[]).map(String).includes(String(postId))||AUTO_POETRY_MANUAL_DONE.has(postId)||poetryHistoryEvidence(state,post))throw new Error("Poesia già presente nella cronologia: test annullato per evitare doppioni");
@@ -1767,6 +1793,12 @@ async function telegramApprovalTick(){
    telegramOffset=Math.max(telegramOffset,(Number(update.update_id)||0)+1);
    const msg=update?.message,msgChat=String(msg?.chat?.id||""),msgText=String(msg?.text||"").trim();
    if(msg&&msgChat===allowed){
+    if(/^\/suno_queue(?:@\w+)?$/i.test(msgText)){
+     const owner=String(process.env.FNS_TELEGRAM_CHAT_ID||"");
+     if(process.env.FNS_SUNO_OAUTH_PILOT!=="1"||!owner||msg?.chat?.type!=="private"||msgChat!==owner||String(msg?.from?.id||"")!==owner)continue;
+     try{await showPendingPoetry(msgChat);}catch{await telegramSend(msgChat,"Coda poesie non disponibile. Nessun lavoro modificato.");}
+     continue;
+    }
     const testCmd=msgText.match(/^\/suno_test(?:@\w+)?\s+5384$/i);
     if(testCmd){
      const owner=String(process.env.FNS_TELEGRAM_CHAT_ID||"");
