@@ -31,3 +31,6 @@ test("bad callback rejected before network",async()=>{const f=fixture();await as
 
 test("scope formatting whitespace is accepted",async()=>{const f=fixture("  "+scope+"  ");const u=new URL(await f.pilot.begin());await f.pilot.complete({state:u.searchParams.get("state"),code:"test-code"});});
 test("additional write and spend permissions remain rejected",async()=>{const f=fixture(scope+" credits:spend library:write");const u=new URL(await f.pilot.begin());await assert.rejects(f.pilot.complete({state:u.searchParams.get("state"),code:"test-code"}),/Unexpected OAuth permission/);await assert.rejects(f.pilot.mcpCheck(),/not connected/);});
+
+test("comma formatted scopes accepted only if every permission was requested",async()=>{const f=fixture(scope.replaceAll(" ",","));const u=new URL(await f.pilot.begin());await f.pilot.complete({state:u.searchParams.get("state"),code:"test-code"});});
+test("comma formatted extra spend scope still rejected",async()=>{const f=fixture(scope.replaceAll(" ",",")+",credits:spend");const u=new URL(await f.pilot.begin());await assert.rejects(f.pilot.complete({state:u.searchParams.get("state"),code:"test-code"}),/Unexpected OAuth permission/);});
