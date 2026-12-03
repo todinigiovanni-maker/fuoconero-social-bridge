@@ -2132,6 +2132,20 @@ async function runCommand(){
  if(!c||c.action==="noop"){console.log("COMMAND idle",c?.id||"none");return;}
  if(!c.id){console.error("COMMAND invalid: missing id");return;}
 
+ if(c.action==="publish_text_socials"){
+  if(c.confirmed!==true||!Array.isArray(c.targets)||!c.targets.length||c.targets.some(t=>!["threads","twitter"].includes(t))){console.error("COMMAND invalid text publication",c.id);return;}
+  for(const target of [...new Set(c.targets)]){
+   const publisher=target==="threads"?threadsPublisher:xPublisher;
+   const content=String(c.texts?.[target]||"").trim();
+   if(!publisher.configured||!content||content.length>(target==="threads"?500:280)){console.error("COMMAND text social unavailable",c.id,target);continue;}
+   try{
+    const result=await publisher.publish({renderJobId:c.id,text:content});
+    console.log("COMMAND text social result",c.id,target,JSON.stringify({postId:result?.postId||"",status:result?.status||"",existing:result?.existing===true,dueAt:result?.dueAt||""}));
+   }catch(e){console.warn("COMMAND text social failed",c.id,target,e.message);}
+  }
+  return;
+ }
+
  if(c.action==="suno_spoken_test"||c.action==="suno_poll_existing"){
   const title=String(c.title||"Spoken poem").trim();
   const state=await autoState();
