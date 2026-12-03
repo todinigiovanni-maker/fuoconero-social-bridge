@@ -4,7 +4,7 @@ import {seal,unseal,createPilot} from "./suno-render-pilot.js";
 const secret="ab".repeat(32);
 const issuer="https://studio-api-prod.suno.com/api/v2/external/oauth",resource="https://api.suno.com/mcp";
 const scope="api:v0 offline_access profile:read library:read";
-function fixture(){
+function fixture(grantedScope=scope){
  const db=new Map(),requests=[];
  const redis={status:"ready",get:async k=>db.get(k)||null,set:async(k,v,...args)=>{if(args.includes("NX")&&db.has(k))return null;db.set(k,v);return "OK";},eval:async(script,n,k,id)=>{const v=db.get(k);if(id!==undefined){if(v===id)db.delete(k);return 1;}db.delete(k);return v||null;}};
  const json=(x,h={})=>new Response(JSON.stringify(x),{headers:{"content-type":"application/json",...h}});
@@ -13,7 +13,7 @@ function fixture(){
  if(url.includes("oauth-protected-resource"))return json({resource,authorization_servers:[issuer],scopes_supported:scope.split(" ")});
  if(url.includes("well-known/oauth-authorization-server"))return json({issuer,authorization_endpoint:issuer+"/authorize/",token_endpoint:issuer+"/token/",registration_endpoint:issuer+"/register/",code_challenge_methods_supported:["S256"],grant_types_supported:["authorization_code","refresh_token"],token_endpoint_auth_methods_supported:["none"],scopes_supported:scope.split(" ")});
  if(url.endsWith("/register/")){assert.equal(JSON.parse(init.body).scope,scope);return json({client_id:"client-test",token_endpoint_auth_method:"none"});}
- if(url.endsWith("/token/")){const p=new URLSearchParams(init.body);assert.equal(p.get("client_id"),"client-test");assert.equal(p.get("resource"),resource);return json({access_token:"access-test",refresh_token:"refresh-test",expires_in:3600,scope});}
+ if(url.endsWith("/token/")){const p=new URLSearchParams(init.body);assert.equal(p.get("client_id"),"client-test");assert.equal(p.get("resource"),resource);return json({access_token:"access-test",refresh_token:"refresh-test",expires_in:3600,scope:grantedScope});}
  if(url===resource){assert.equal(init.headers.Authorization,"Bearer access-test");const p=JSON.parse(init.body);
  if(p.method==="notifications/initialized")return new Response(null,{status:202});
  if(p.method==="initialize")return json({jsonrpc:"2.0",id:p.id,result:{protocolVersion:"2025-06-18"}},{"mcp-session-id":"session-test"});
@@ -28,3 +28,6 @@ test("no Redis or weak key fails closed",async()=>{await assert.rejects(createPi
 test("registration, one-use OAuth state, refresh and MCP discovery",async()=>{const f=fixture();const url=new URL(await f.pilot.begin());assert.equal(url.searchParams.get("scope"),scope);assert.equal(url.searchParams.get("code_challenge_method"),"S256");const state=url.searchParams.get("state");await f.pilot.complete({state,code:"test-code"});await assert.rejects(f.pilot.complete({state,code:"test-code"}),/Expired or used/);assert.ok(![...f.db.values()].some(v=>v.includes("access-test")||v.includes("refresh-test")));assert.deepEqual(await f.pilot.mcpCheck(true),{toolCount:2,readAccountTool:true,speechTool:true});const tokenCalls=f.requests.filter(x=>x.url.endsWith("/token/"));assert.equal(tokenCalls.length,2);assert.equal(new URLSearchParams(tokenCalls[1].init.body).get("grant_type"),"refresh_token");assert.ok(f.requests.every(x=>x.init.redirect==="error"));});
 test("unconnected MCP rejects without network",async()=>{const f=fixture();await assert.rejects(f.pilot.mcpCheck(),/not connected/);assert.equal(f.requests.length,0);});
 test("bad callback rejected before network",async()=>{const f=fixture();await assert.rejects(f.pilot.complete({state:"bad",code:"test"}),/Invalid callback/);assert.equal(f.requests.length,0);});
+
+test("scope formatting whitespace is accepted",async()=>{const f=fixture("  "+scope+"  ");const u=new URL(await f.pilot.begin());await f.pilot.complete({state:u.searchParams.get("state"),code:"test-code"});});
+test("additional write and spend permissions remain rejected",async()=>{const f=fixture(scope+" credits:spend library:write");const u=new URL(await f.pilot.begin());await assert.rejects(f.pilot.complete({state:u.searchParams.get("state"),code:"test-code"}),/Unexpected OAuth permission/);await assert.rejects(f.pilot.mcpCheck(),/not connected/);});
