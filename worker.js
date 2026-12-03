@@ -3,6 +3,7 @@ import {mkdtemp,mkdir,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {render,download} from './renderer.js';
+import {poetryRenderAudio} from './poetry-render-audio.js';
 function driveFileId(output,kind){
  const roots=[output?.[kind],output?.outputs?.[kind],output?.data?.[kind],output?.data?.outputs?.[kind]];
  for(const x of roots){const id=x?.drive_file_id||x?.drive?.file_id||x?.file_id;if(typeof id==="string"&&id)return id;}
@@ -174,9 +175,15 @@ export function worker(wp,options={}){
    const sharedDir=join(dir,'shared');await mkdir(sharedDir);const shared={images:{}};
    const plans=Object.values(job.plans),musicOverrideId=renderMusicFileIdOverride(job?.post_id),musicOverrideUrl=renderMusicUrlOverride(job?.post_id);
    const category=renderJobCategory(job,plans),categoryMusicUrl=renderMusicUrlByCategory(category);
-   const approvedAudio=await approvedPoetryAudio(wp,job?.post_id);
-   const bridgePoetryAudio=approvedAudio?null:await approvedPoetryBridgeAudio(job?.post_id);
-   if(approvedAudio){
+   // A poem's blog player and the social video's soundtrack are independent.
+   // Fixed, verified WordPress media; do not generate or download from Suno here.
+   const socialAudio=poetryRenderAudio(job?.post_id,category,plans);
+   const approvedAudio=socialAudio?null:await approvedPoetryAudio(wp,job?.post_id);
+   const bridgePoetryAudio=socialAudio||approvedAudio?null:await approvedPoetryBridgeAudio(job?.post_id);
+   if(socialAudio){
+    for(const p of plans)p.music={...p.music,...socialAudio,drive_file_id:"",reuse_existing:true};
+    console.log("RENDER poetry social soundtrack",job.post_id,socialAudio.source);
+   }else if(approvedAudio){
     for(const p of plans)if(p?.music)p.music={...p.music,url:approvedAudio.url,drive_file_id:approvedAudio.drive_file_id||"",source:"poetry_audio",audio_source:approvedAudio.audio_source,audio_revision:approvedAudio.revision,reuse_existing:true};
     console.log('RENDER poetry audio from WordPress',job.post_id);
    }else if(bridgePoetryAudio){
