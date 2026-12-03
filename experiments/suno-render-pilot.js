@@ -50,13 +50,13 @@ function validateToken(t,previous) {
  // OAuth scope is space-delimited; trim formatting whitespace and reject unknown grants.
  if(t.scope!==undefined&&t.scope!==null){
   if(typeof t.scope!=="string")throw new Error("Unexpected OAuth permission");
-  const granted=t.scope.trim().split(/\s+/).filter(Boolean);
+  const granted=t.scope.trim().split(/[\s,]+/).filter(Boolean);
   const permitted=new Set(scope.split(" "));
   const extras=[...new Set(granted.filter(x=>!permitted.has(x)))];
   if(extras.length){
    // Only report recognized, non-secret scope identifiers. Never log raw token data.
-   const known=new Set(["read_profile","read_music","library:search","library:write","credits:spend","download","generate_music","profile:write","create:read","create:search","create:generate","create:upload","create:playback","catalog:read","catalog:sync","catalog:link","studio:write","telemetry:write","session:create"]);
-   console.warn("SUNO OAuth extra grants:",extras.filter(x=>known.has(x)).join(" ")||"(none recognized)","unrecognized count:",extras.filter(x=>!known.has(x)).length);
+   const known=new Set(["read_profile","read_music","library:search","library:write","credits:spend","download","generate_music","profile:write","create:read","create:search","create:generate","create:upload","create:playback","catalog:read","catalog:sync","catalog:link","studio:write","telemetry:write","session:create","openid","profile","email","offline","api","read","write","suno","mcp","user:read","account:read"]);
+   console.warn("SUNO OAuth extra grants:",extras.filter(x=>known.has(x)).join(" ")||"(none recognized)","unrecognized count:",extras.filter(x=>!known.has(x)).length,"recognized requested:",granted.filter(x=>permitted.has(x)).join(" "),"unknown lengths:",extras.filter(x=>!known.has(x)).map(x=>x.length).join(","));
    throw new Error("Unexpected OAuth permission");
   }
  }
