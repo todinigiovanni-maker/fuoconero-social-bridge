@@ -12,6 +12,7 @@ import {spawn} from "node:child_process";
 import ffmpegPath from "ffmpeg-static";
 import Redis from "ioredis";
 import {isExistingRender} from "./render-status.js";
+import {poetryRenderAudio} from "./poetry-render-audio.js";
 import {createPilot as createSunoPilot} from "./experiments/suno-render-pilot.js";
 
 const PORT=process.env.PORT||10000;
@@ -733,6 +734,20 @@ async function spellcheckItalianText(text){
  }
 }
 async function checkedAutoPackage(post,category){
+ if(category==="poesie"){
+  const poem=await publishedPoemText(post.id);
+  if(!poem)throw new Error("Testo poesia non disponibile");
+  const title=cleanAutoTitle(post.title);
+  const titleKey=poetryTitleKey(title);
+  const lines=poem.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  if(lines.length&&poetryTitleKey(lines[0])===titleKey)lines.shift();
+  const verseLines=lines.filter(x=>!/^by\s+black\s+blaze\b/i.test(x)&&!/^ascolta la poesia$/i.test(x));
+  if(verseLines.length<2)throw new Error("Versi poesia insufficienti");
+  // Select real lines, never rewrite the author's verses. Preview stays short.
+  const first=verseLines.slice(0,2).join("\n");
+  const second=verseLines.slice(2,4).join("\n")||first;
+  return {scenes:{reel:[title,first,second,"Leggi la poesia su fuoconero.com"],story:[title,first,"Leggi la poesia su fuoconero.com"]},publication:autoPublicationMeta(post,category)};
+ }
  const scenes=autoScenes(post),publication=autoPublicationMeta(post,category);
  const all=[...scenes.reel,...scenes.story],unique=[...new Set(all)];
  const corrected=new Map();
@@ -1632,33 +1647,9 @@ async function telegramArchiveRender(post,mode,chatId,selectedCategory=null){
   ]);
   return;
  }
- if(category==="poesie"){
-  const audio=await poetryAudioStatus(post.id);
-  if(!(audio.status==="approved"&&/^https:\/\//i.test(audio.audio_url))){
-   const pipeline=(state.poetry_pipeline&&typeof state.poetry_pipeline==="object")?state.poetry_pipeline:{};
-   const busy=Object.entries(pipeline).find(([,x])=>x&&["running","generated","approved"].includes(String(x.status||"")));
-   if(busy&&Number(busy[0])!==Number(post.id)){
-    await telegramSend(chatId,"🎙️ C’è già una poesia in lavorazione: "+(busy[1]?.title||("post "+busy[0]))+".\n\nPrima scegli/chiudi quella, poi rilancia /reel per "+post.title+".");
-    return;
-   }
-   if(!pipeline[String(post.id)]){
-    if(officialPoetryEnabled()){await telegramSend(chatId,"🎙️ La generazione ufficiale Suno viene gestita dalla coda delle poesie. Nessun audio sarà richiesto al vecchio servizio.");return;}
-    const poem=await publishedPoemText(post.id);
-    if(!poem||poem.length<20||poem.length>4800){
-     await telegramSend(chatId,"⚠️ Non posso avviare la recitazione automatica di questa poesia: testo non disponibile o troppo lungo.");
-     return;
-    }
-    const created=await sunoCreateMusic({title:post.title,prompt:poem,tags:"spoken word, Italian male voice, poetry recital, dark ambient, intimate, slow, expressive narration, no singing, no melodic vocal, natural pauses, emotional but restrained",mv:"chirp-v6"});
-    pipeline[String(post.id)]={post_id:Number(post.id),title:post.title,task_id:created.task_id,status:"running",created_at:Date.now(),updated_at:Date.now()};
-    state.poetry_pipeline=pipeline;
-    rememberPoetryHistory(state,post.id,post.title,"running",{task_id:created.task_id,source:"telegram_archive"});
-    state.poetry_last_scan=Date.now();
-    await saveAutoState(state);
-   }
-   await telegramSend(chatId,"🎙️ È una poesia e non ha ancora un audio approvato.\n\nHo avviato due recitazioni per “"+post.title+"”. Quando sono pronte scegli VERSIONE 1 o VERSIONE 2: dopo la scelta il flusso creerà Reel + Story.");
-   return;
-  }
- }
+ // The archive render does not need a downloaded individual recital anymore.
+ // The worker chooses the shared signature or the approved Graffio exception.
+ if(category==="poesie"&&!poetryRenderAudio(post.id,category))throw new Error("Sigla poesia non disponibile");
  const {scenes,publication}=await checkedAutoPackage(post,category);
  const outputs=mode==="reel"?{reel:{preset:category==="poesie"?"poesia":"articolo",scene_texts:scenes.reel}}:{reel:{preset:category==="poesie"?"poesia":"articolo",scene_texts:scenes.reel},story:{preset:"story",scene_texts:scenes.story}};
  const musicTitleOverride=autoMusicTitleOverride(post.id),musicIdOverride=autoMusicIdOverride(post.id);
