@@ -1,35 +1,35 @@
 {
-  "id": "occhi-privati-10726-library-synced-20261201",
+  "id": "poetry-signature-test-22-20261203",
   "action": "render",
   "payload": {
-    "request_id": "occhi-privati-10726-library-synced-20261201",
-    "post_id": 10726,
-    "category": "canzoni",
-    "music_id": "1A1u8lgZTQXxWTZ2x8Dut0iGKVUUmLccz",
+    "request_id": "poetry-signature-test-22-20261203",
+    "post_id": 22,
+    "category": "poesie",
+    "music_id": "1Tf5mgp47tL7Gx1DB_yh0j39p06xIl62B",
     "outputs": {
       "reel": {
-        "preset": "articolo",
+        "preset": "poesia",
         "scene_texts": [
-          "OCCHI PRIVATI",
-          "E se chi cerchi stesse cercando te?",
-          "Caso n. 48: indagini ancora aperte",
-          "Guarda il videoclip su Fuoconero.com"
+          "Il futuro",
+          "Mi dicevano vedrai,\nche crescendo capirai.",
+          "Ma anche se divento grande,\naumentano le domande.",
+          "Leggi la poesia su fuoconero.com"
         ]
       },
       "story": {
         "preset": "story",
         "scene_texts": [
-          "OCCHI PRIVATI",
-          "Il nuovo brano jazz noir",
-          "Caso n. 48 – ancora aperto",
-          "Guarda il videoclip su Fuoconero.com"
+          "Il futuro",
+          "Mi dicevano vedrai,\nche crescendo capirai.",
+          "Leggi la poesia su fuoconero.com"
         ]
       }
     },
     "publication": {
-      "title": "Occhi privati – Caso n. 48",
-      "caption": "E se la persona che cerchi stesse cercando te? 🎬 Occhi privati, il nuovo brano jazz noir. Videoclip e canzone: https://fuoconero.com/2026/12/01/occhi-privati-caso-48-videoclip/ #OcchiPrivati #Fuoconero #JazzNoir",
-      "facebook_caption": "Occhi privati – Caso n. 48. Guarda il videoclip e ascolta il brano: https://fuoconero.com/2026/12/01/occhi-privati-caso-48-videoclip/"
+      "title": "Il futuro",
+      "article_url": "https://fuoconero.com/2007/08/23/il-futuro/",
+      "caption": "Il futuro — una poesia del 2007. #Fuoconero #Poesie",
+      "facebook_caption": "Il futuro — una poesia del 2007. https://fuoconero.com/2007/08/23/il-futuro/ #Fuoconero #Poesie"
     },
     "publication_authorized": false
   }
