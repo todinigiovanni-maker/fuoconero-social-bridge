@@ -2767,11 +2767,22 @@ const server=http.createServer(async(req,res)=>{
    const reply=(status,message)=>{res.writeHead(status,{"content-type":"text/plain; charset=utf-8","cache-control":"no-store","referrer-policy":"no-referrer","x-content-type-options":"nosniff","content-security-policy":"default-src 'none'"});res.end(message);};
    if(process.env.FNS_SUNO_OAUTH_PILOT!=="1"||!process.env.FNS_TELEGRAM_CHAT_ID)return reply(404,"Non disponibile.");
    try{
-    if(u.searchParams.has("error"))return reply(400,"Autorizzazione non completata. Riparti da Telegram.");
+    if(u.searchParams.has("error")){
+     const e=u.searchParams.get("error");
+     const reason=["access_denied","invalid_request","invalid_scope","unauthorized_client","unsupported_response_type","server_error","temporarily_unavailable","login_required","consent_required"].includes(e)?e:"provider_error";
+     console.warn("SUNO OAuth callback rejected:",reason);
+     return reply(400,"Autorizzazione Suno non completata ("+reason+"). Riparti da Telegram.");
+    }
     const pilot=createSunoPilot({redis:redisState,secret:process.env.FNS_SECRET});
     await pilot.complete({state:u.searchParams.get("state"),code:u.searchParams.get("code")});
     return reply(200,"Collegamento Suno salvato. Torna su Telegram e invia /suno_check per verificare il rinnovo e il server MCP. Nessuna generazione è stata abilitata.");
-   }catch{return reply(400,"Autorizzazione non completata. Riparti da Telegram.");}
+   }catch(e){
+    const message=String(e?.message||"");
+    const reason=/^Suno HTTP [1-5][0-9]{2}$/.test(message)?message:
+     ["Invalid callback","Expired or used authorization","Suno OAuth busy","Invalid token response","Unexpected OAuth permission","Offline token unavailable","Redis required for OAuth","OAuth storage unavailable"].includes(message)?message:"internal_error";
+    console.warn("SUNO OAuth callback failed:",reason);
+    return reply(400,"Autorizzazione Suno non completata ("+reason+"). Riparti da Telegram.");
+   }
   }
   if(req.method==="GET"&&u.pathname==="/oauth/tiktok"){
    const key=process.env.TIKTOK_CLIENT_KEY,secret=process.env.TIKTOK_CLIENT_SECRET;
