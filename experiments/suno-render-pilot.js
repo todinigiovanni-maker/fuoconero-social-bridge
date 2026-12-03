@@ -51,7 +51,9 @@ function validateToken(t,previous) {
  if(t.scope!==undefined&&t.scope!==null){
   if(typeof t.scope!=="string")throw new Error("Unexpected OAuth permission");
   const granted=t.scope.trim().split(/[\s,]+/).filter(Boolean);
-  const permitted=new Set(scope.split(" "));
+  // Suno appends the visuals grant to the requested scopes; owner approved
+  // accepting this exact additional grant. No visuals tools are called here.
+  const permitted=new Set([...scope.split(" "), "visuals"]);
   const extras=[...new Set(granted.filter(x=>!permitted.has(x)))];
   if(extras.length){
    // Only report recognized, non-secret scope identifiers. Never log raw token data.
