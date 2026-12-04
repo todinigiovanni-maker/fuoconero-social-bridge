@@ -728,9 +728,11 @@ function autoPublicationMeta(post,category){
  const title=cleanAutoTitle(post.title);
  const tag=CATEGORY_HASHTAGS[category]||"#Fuoconero";
  const hashtags=tag==="#Fuoconero"?["#Fuoconero"]:["#Fuoconero",tag];
- const caption=(title+"\n\n"+hashtags.join(" ")).trim();
+ const credit=Number(post.id)===10811?"\n\nMontaggio: Erika Fiacchi (@erikartemozioni). Presentazione organizzata da @aps_artisticdefense.":"";
+ const facebookCredit=Number(post.id)===10811?"\n\nMontaggio: Erika Fiacchi. Presentazione organizzata da Artistic Defense.":"";
+ const caption=(title+credit+"\n\n"+hashtags.join(" ")).trim();
  const link=post.link||BASE+"/?p="+post.id;
- return {title,article_url:link,caption,facebook_caption:(title+"\n\n"+link+"\n\n"+hashtags.join(" ")).trim(),hashtags};
+ return {title,article_url:link,caption,facebook_caption:(title+facebookCredit+"\n\n"+link+"\n\n"+hashtags.join(" ")).trim(),hashtags};
 }
 const autoRetryTimers=new Map();
 let autoReelBusy=false;
