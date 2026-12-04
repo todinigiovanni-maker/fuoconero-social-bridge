@@ -1,0 +1,22 @@
+name: Poetry editorial review tests
+on:
+  push:
+    branches: [feature/telegram-poetry-revisions]
+  pull_request:
+    paths:
+      - poetry-editorial-review.js
+      - server.js
+      - test/poetry-editorial-review.test.js
+      - .github/workflows/poetry-editorial-review.yml
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: node --check server.js
+      - run: node --test test/poetry-editorial-review.test.js
