@@ -14,6 +14,7 @@ import Redis from "ioredis";
 import {isExistingRender} from "./render-status.js";
 import {poetryRenderAudio} from "./poetry-render-audio.js";
 import {createPilot as createSunoPilot} from "./experiments/suno-render-pilot.js";
+import {parseReviewRequest,poemDigest,reviewGate,reviewMessages,reviewKeyboard,reviewRead,reviewWrite} from "./poetry-editorial-review.js";
 
 const PORT=process.env.PORT||10000;
 const BASE=(process.env.FNS_BASE_URL||"https://fuoconero.com").replace(/\/$/,"");
@@ -470,12 +471,81 @@ async function telegramSend(chatId,message,inlineKeyboard=null){
   return r.ok;
  }catch(e){console.warn("TELEGRAM direct send failed",e.message);return false;}
 }
+
+function editorialReviewRequired(){return process.env.FNS_POETRY_REVIEW_REQUIRED==="1";}
+function editorialOwner(chat,from,type){
+ const owner=String(process.env.FNS_TELEGRAM_CHAT_ID||"");
+ return Boolean(owner&&String(chat)===owner&&String(from)===owner&&type==="private");
+}
+async function sendEditorialReview(rec){
+ const owner=String(process.env.FNS_TELEGRAM_CHAT_ID||"");
+ if(!owner)return false;
+ const messages=reviewMessages(rec);
+ for(let i=0;i<messages.length;i++){
+  const sent=await telegramSend(owner,messages[i],i===messages.length-1?reviewKeyboard(rec.id):null);
+  if(!sent)return false;
+ }
+ await reviewWrite(redisState(),{type:"sent",id:rec.id,now:Date.now()});
+ console.log("POETRY_REVIEW delivered",rec.post_id,rec.id);
+ return true;
+}
+async function importEditorialReview(){
+ const raw=process.env.FNS_POETRY_REVIEW_REQUEST;
+ if(!editorialReviewRequired()||!raw)return;
+ if(!process.env.FNS_TELEGRAM_CHAT_ID)throw new Error("Editorial review owner chat not configured");
+ const proposal=parseReviewRequest(raw);
+ const state=await reviewRead(redisState());
+ if(state.records[proposal.id]){
+  console.log("POETRY_REVIEW known",proposal.post_id,proposal.id,state.records[proposal.id].status);
+  return;
+ }
+ const post=await publishedPostById(proposal.post_id);
+ if(!post||!Array.isArray(post.categories)||!post.categories.includes(14831))throw new Error("Editorial review requires published poem");
+ const original=await publishedPoemText(proposal.post_id,{strict:true});
+ if(!original||poemDigest(original)!==proposal.original_hash)throw new Error("Editorial review original text mismatch or ambiguous poem");
+ const saved=await reviewWrite(redisState(),{type:"submit",proposal:{...proposal,title:String(post.title).slice(0,200),link:post.link},now:Date.now()});
+ console.log("POETRY_REVIEW import",proposal.post_id,proposal.id,saved.result);
+ if(saved.result==="submitted"&&!await sendEditorialReview(saved.state.records[proposal.id]))console.warn("POETRY_REVIEW delivery unconfirmed",proposal.post_id,proposal.id);
+}
+async function editorialReviewMessage(chat,text){
+ const state=await reviewRead(redisState()),rec=state.records[state.active];
+ if(/^\/revisioni(?:@\w+)?$/i.test(text)){
+  if(!rec)return telegramSend(chat,"Non ci sono revisioni in attesa.");
+  if(rec.status==="pending")return sendEditorialReview(rec);
+  return telegramSend(chat,"Revisione "+rec.post_id+" · "+rec.id+"\nStato: "+({approved:"testo approvato; attende aggiornamento del blog",kept:"originale confermato",changes_requested:"in attesa di indicazioni",feedback_received:"indicazioni ricevute"}[rec.status]||rec.status)+(rec.status==="changes_requested"?"\nScrivi /modifiche "+rec.id+" seguito dalle indicazioni.":""));
+ }
+ const m=text.match(/^\/modifiche(?:@\w+)?\s+([a-f0-9]{12,32})\s+([\s\S]+)$/i);
+ if(!m)return telegramSend(chat,"Scrivi /modifiche seguito dall’identificativo della revisione e dalle indicazioni.");
+ const result=await reviewWrite(redisState(),{type:"feedback",id:m[1].toLowerCase(),note:m[2],now:Date.now()});
+ if(result.result!=="feedback_received")return telegramSend(chat,"Revisione non più attiva. Usa /revisioni.");
+ const item=result.state.records[m[1].toLowerCase()];
+ // Private service logs carry the owner's requested corrections to the scheduled editorial agent.
+ // Never log drafts, credentials, or raw request payloads.
+ console.log("POETRY_REVIEW feedback",item.post_id,item.id,JSON.stringify(item.feedback));
+ return telegramSend(chat,"Indicazioni salvate per "+item.title+". Attendo la prossima proposta; non ho modificato il blog.");
+}
+async function editorialReviewCallback(token,q,chat,data){
+ const m=data.match(/^reviewtext:([a-f0-9]{12,32}):(approved|kept|changes_requested)$/);
+ if(!m||!editorialOwner(chat,q?.from?.id,q?.message?.chat?.type))return;
+ const result=await reviewWrite(redisState(),{type:"decide",id:m[1],decision:m[2],now:Date.now()});
+ if(result.result==="stale"){await telegramAnswerCallback(token,q.id,"Scelta non più disponibile.");return;}
+ if(result.result!==m[2]){await telegramAnswerCallback(token,q.id,"Scelta non registrata.");return;}
+ const rec=result.state.records[m[1]];
+ console.log("POETRY_REVIEW decision",rec.post_id,rec.id,rec.status,rec.status==="approved"?rec.proposed_hash:rec.original_hash);
+ await telegramAnswerCallback(token,q.id,"Scelta registrata.");
+ if(rec.status==="changes_requested"){
+  return telegramSend(chat,"✏️ "+rec.title+"\nScrivi /modifiche "+rec.id+" seguito dalle indicazioni, anche su più righe. Non verrà generato audio né modificato il blog.");
+ }
+ return telegramSend(chat,(rec.status==="approved"?"✅ Testo approvato: ":"📜 Mantieni originale: ")+rec.title+"\nLa scelta è salvata. L’aggiornamento del blog e la recitazione restano fasi separate.");
+}
+
 async function telegramConfigureCommands(){
  const token=process.env.FNS_TELEGRAM_BOT_TOKEN;if(!token)return;
  try{
   const r=await fetch("https://api.telegram.org/bot"+token+"/setMyCommands",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({commands:[
    {command:"reel",description:"Crea un Reel da un vecchio contenuto"},
-   {command:"archivio",description:"Cerca contenuti vecchi da trasformare in Reel"}
+   {command:"archivio",description:"Cerca contenuti vecchi da trasformare in Reel"},
+   {command:"revisioni",description:"Mostra la revisione poetica in attesa"}
   ]}),signal:AbortSignal.timeout(15000)});
   console.log(r.ok?"TELEGRAM commands configured":"TELEGRAM commands config failed "+r.status);
  }catch(e){console.warn("TELEGRAM commands config failed",e.message);}
@@ -1403,6 +1473,18 @@ async function autoPoetryBranch(state){
   await telegramNotify("⏭️ Fuoconero Social — poesia saltata\n"+post.title+"\n\nTesto troppo lungo per la generazione automatica ("+poem.length+" caratteri; limite API 5000). Cercherò automaticamente la prossima poesia adatta.");
   return;
  }
+ if(editorialReviewRequired()){
+  const gate=reviewGate(await reviewRead(redisState()),post.id,poem);
+  if(!gate.allow){
+   console.log("POETRY_REVIEW candidate",post.id,poemDigest(poem),gate.reason);
+   return;
+  }
+  if(!gate.alreadyApplied){
+   const applied=await reviewWrite(redisState(),{type:"applied",id:gate.id,hash:poemDigest(poem),now:Date.now()});
+   if(applied.result!=="applied")return;
+   console.log("POETRY_REVIEW applied",post.id,gate.id);
+  }
+ }
  if(officialPoetryEnabled()){await startOfficialPoetry(state,post,poem);return;}
  const created=await sunoCreateMusic({
   title:post.title,prompt:poem,
@@ -1796,6 +1878,10 @@ async function telegramApprovalTick(){
    telegramOffset=Math.max(telegramOffset,(Number(update.update_id)||0)+1);
    const msg=update?.message,msgChat=String(msg?.chat?.id||""),msgText=String(msg?.text||"").trim();
    if(msg&&msgChat===allowed){
+    if(/^\/(?:revisioni|modifiche)(?:@\w+)?(?:\s|$)/i.test(msgText)){
+     if(editorialReviewRequired()&&editorialOwner(msgChat,msg?.from?.id,msg?.chat?.type))try{await editorialReviewMessage(msgChat,msgText);}catch{await telegramSend(msgChat,"Revisione non disponibile. Nessun testo modificato.");}
+     continue;
+    }
     if(/^\/suno_queue(?:@\w+)?$/i.test(msgText)){
      const owner=String(process.env.FNS_TELEGRAM_CHAT_ID||"");
      if(process.env.FNS_SUNO_OAUTH_PILOT!=="1"||!owner||msg?.chat?.type!=="private"||msgChat!==owner||String(msg?.from?.id||"")!==owner)continue;
@@ -1853,7 +1939,12 @@ async function telegramApprovalTick(){
    }
 
    const q=update?.callback_query,data=String(q?.data||""),chat=String(q?.message?.chat?.id||"");
-   if(!q||chat!==allowed||telegramHandled.has(data))continue;
+   if(!q||chat!==allowed)continue;
+   if(data.startsWith("reviewtext:")){
+    if(editorialReviewRequired())try{await editorialReviewCallback(token,q,chat,data);}catch{await telegramAnswerCallback(token,q.id,"Revisione non disponibile.");}
+    continue;
+   }
+   if(telegramHandled.has(data))continue;
 
    const archivePick=data.match(/^archivepick:(\d+)$/);
    if(archivePick){
@@ -3085,6 +3176,7 @@ server.listen(PORT,()=>{
  void pump();
  setTimeout(()=>void autoReelTick(),15000);
  runCommand().catch(e=>console.error("COMMAND error",e.message));
+ importEditorialReview().catch(()=>console.warn("POETRY_REVIEW import failed; no automatic retry or publication"));
 });
 
 
