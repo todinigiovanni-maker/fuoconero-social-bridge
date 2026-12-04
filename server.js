@@ -723,7 +723,7 @@ function publicationCategory(post){
 }
 const AUTO_STATE_URL=new URL("./auto-reel-state.json",import.meta.url);
 const AUTO_RETRY_DELAY_MS=2*60*1000;
-const CATEGORY_HASHTAGS={animale:"#AniMALE",fisicamente:"#FisicaMENTE",naturalmente:"#NaturalMENTE",mondo:"#IlMondoVistoDalNero",poesie:"#Poesie",canzoni:"#Canzoni",dossier:"#DossierFuoconero",fuoconero:"#Fuoconero"};
+const CATEGORY_HASHTAGS={"sala-stampa":"#SalaStampa",animale:"#AniMALE",fisicamente:"#FisicaMENTE",naturalmente:"#NaturalMENTE",mondo:"#IlMondoVistoDalNero",poesie:"#Poesie",canzoni:"#Canzoni",dossier:"#DossierFuoconero",fuoconero:"#Fuoconero"};
 function autoPublicationMeta(post,category){
  const title=cleanAutoTitle(post.title);
  const tag=CATEGORY_HASHTAGS[category]||"#Fuoconero";
@@ -767,11 +767,21 @@ function autoScenes(post){
 // Conservative Italian spell-check for automatically generated Reel/Story overlays.
 // Only typo/misspelling rules are applied: grammar/style suggestions are ignored,
 // and the render continues unchanged if LanguageTool is unavailable or rate-limited.
+// Protect editorial names from Italian spellcheck and repair known bad variants.
+function protectEditorialNames(value){
+ return String(value??"")
+  .replace(/\bartistic(?:a)?\s+def(?:e|u)n[cs]e\b/gi,"Artistic Defense")
+  .replace(/\beri[ck]a\s+fiacchi\b/gi,"Erika Fiacchi");
+}
+function reelRenderCategory(category){
+ return category==="sala-stampa"||category==="fuoconero"?"dossier":category;
+}
 const SPELLCHECK_CACHE=new Map();
 const SPELLCHECK_SKIP=/^(?:https?:\/\/|www\.|#)|fuoconero|ani…?male|fisica…?mente|natural…?mente|tiktok|instagram|youtube/i;
 async function spellcheckItalianText(text){
- const original=String(text||"");
- if(!original.trim()||process.env.FNS_SPELLCHECK==="0")return original;
+ const original=protectEditorialNames(text);
+ // A spellcheck match may cover only one word of a proper name.
+ if(!original.trim()||process.env.FNS_SPELLCHECK==="0"||/\b(?:Artistic|Defense|Erika|Fiacchi)\b/i.test(original))return original;
  const cached=SPELLCHECK_CACHE.get(original);if(cached)return cached;
  try{
   const form=new URLSearchParams({text:original,language:"it"});
@@ -1544,7 +1554,7 @@ async function autoReelTick(){
    const songTitle=category==="canzoni"?cleanAutoTitle(post.title):null;
    const musicTitleOverride=autoMusicTitleOverride(post.id);
    const musicIdOverride=autoMusicIdOverride(post.id);
-   const renderCategory=category==="sala-stampa"?"dossier":category; // WP post mantiene Sala stampa; Reel Maker richiede una sua categoria supportata
+   const renderCategory=reelRenderCategory(category); // WP post mantiene Sala stampa; Reel Maker richiede una sua categoria supportata
    const payload={
     request_id:(recovery&&Number(post.id)===10531?"fuoconero-auto-livorno-rock-v3-post-10531-reel-story":recovery?"fuoconero-auto-v6-recovery-"+(recovery.nonce||recoverNonce)+"-post-"+post.id+"-reel-story":"fuoconero-auto-v5-post-"+post.id+"-reel-story"),post_id:Number(post.id),category:renderCategory,
     ...(Number(post.id)===10531?{music_id:"1Tf5mgp47tL7Gx1DB_yh0j39p06xIl62B"}:musicIdOverride?{music_id:musicIdOverride}:musicTitleOverride?{music_title:musicTitleOverride}:category==="canzoni"?{music_title:songTitle}:{music_id:process.env.FNS_AUTO_MUSIC_ID||"1Tf5mgp47tL7Gx1DB_yh0j39p06xIl62B"}),
@@ -1765,18 +1775,22 @@ async function telegramArchiveRender(post,mode,chatId,selectedCategory=null){
  await telegramSend(chatId,"⚙️ Reel Maker archivio\n\n"+post.title+"\n\n"+(mode==="reel"?"Creo il Reel.":"Creo Reel + Story.")+" Ti mando l’anteprima su Telegram appena il render è pronto.");
  void pump();
 }
-async function telegramCorrectionRender(postId,renderJobId,chatId,mode="normalize",sceneIndex=null,replacement=""){
+async function telegramCorrectionRender(postId,renderJobId,chatId,mode="normalize",sceneIndex=null,replacement="",requestId=null){
  const post=await publishedPostById(Number(postId)); if(!post)throw new Error("articolo non disponibile");
  const generic=await isGenericArchiveJob({render_job_id:renderJobId,post_id:post.id});
  const state=await autoState();
  const previousSelection=Object.values(state.telegram_archive_history||{}).find(x=>String(x?.render_job_id)===String(renderJobId))?.category;
  const category=generic?"fuoconero":previousSelection||publicationCategory(post),publication=autoPublicationMeta(post,category);
- let scenes=autoScenes(post);
+ let scenes=autoScenes(post),sourceMusic=null;
  // Corrections must preserve the exact original render text whenever possible.
  // Read the source job first; only fall back to freshly generated article scenes for legacy jobs.
  try{
   const source=await wp("GET","/reel-maker/render-jobs/"+encodeURIComponent(renderJobId));
   const src=source?.data||{};
+  for(const candidate of [src.request,src.payload,src]){
+   if(typeof candidate?.music_id==="string"&&candidate.music_id){sourceMusic={music_id:candidate.music_id};break;}
+   if(typeof candidate?.music_title==="string"&&candidate.music_title){sourceMusic={music_title:candidate.music_title};break;}
+  }
   const reel=src?.outputs?.reel?.scene_texts||src?.request?.outputs?.reel?.scene_texts||src?.payload?.outputs?.reel?.scene_texts;
   const story=src?.outputs?.story?.scene_texts||src?.request?.outputs?.story?.scene_texts||src?.payload?.outputs?.story?.scene_texts;
   if(Array.isArray(reel)&&reel.length)scenes.reel=[...reel];
@@ -1787,11 +1801,12 @@ async function telegramCorrectionRender(postId,renderJobId,chatId,mode="normaliz
   if(sceneIndex<0||sceneIndex>=scenes.reel.length)throw new Error("numero scena non valido");
   scenes.reel[sceneIndex]=clean; if(sceneIndex<scenes.story.length)scenes.story[sceneIndex]=clean;
  }
- // normalize intentionally keeps wording and scene order unchanged; the renderer fixes display spacing.
+ // Keep original wording and scene order, apart from known incorrect editorial names.
+ if(category!=="poesie"){scenes.reel=scenes.reel.map(protectEditorialNames);scenes.story=scenes.story.map(protectEditorialNames);}
  const outputs={reel:{preset:category==="poesie"?"poesia":"articolo",scene_texts:scenes.reel},story:{preset:"story",scene_texts:scenes.story}};
  const musicTitleOverride=autoMusicTitleOverride(post.id),musicIdOverride=autoMusicIdOverride(post.id);
- const payload={request_id:"fuoconero-telegram-correction-"+post.id+"-"+Date.now(),post_id:Number(post.id),category:category==="fuoconero"?"dossier":category,
-  ...(category==="fuoconero"?{music_id:GENERIC_ARCHIVE_MUSIC_ID}:musicIdOverride?{music_id:musicIdOverride}:musicTitleOverride?{music_title:musicTitleOverride}:category==="canzoni"?{music_title:cleanAutoTitle(post.title)}:{music_id:process.env.FNS_AUTO_MUSIC_ID||"1Tf5mgp47tL7Gx1DB_yh0j39p06xIl62B"}),
+ const payload={request_id:requestId||"fuoconero-telegram-correction-"+post.id+"-"+Date.now(),post_id:Number(post.id),category:reelRenderCategory(category),
+  ...(sourceMusic|| (category==="fuoconero"?{music_id:GENERIC_ARCHIVE_MUSIC_ID}:musicIdOverride?{music_id:musicIdOverride}:musicTitleOverride?{music_title:musicTitleOverride}:category==="canzoni"?{music_title:cleanAutoTitle(post.title)}:{music_id:process.env.FNS_AUTO_MUSIC_ID||"1Tf5mgp47tL7Gx1DB_yh0j39p06xIl62B"})),
   outputs,publication,publication_authorized:false};
  let created;
  if(category==="fuoconero")genericArchivePending.add(String(post.id));
@@ -1918,6 +1933,17 @@ async function telegramApprovalTick(){
       }
      }catch(e){await telegramSend(msgChat,"Suno — verifica non riuscita. Nessuna generazione avviata. "+(/^(Suno HTTP \d{3}|Suno discovery incompatible|Suno not connected|Suno OAuth busy|Unsupported Suno client registration|Suno profile mismatch|Expected Suno Pro plan missing|Suno credit balance unavailable|Required Suno read tool missing|Unrecognized Suno read response|Suno read tool failed)$/.test(e.message)?e.message:"Controllo tecnico non riuscito."));}
      continue;
+    }
+    const pendingScene=msgText.match(/^([1-4])\s*:\s*([\s\S]+)$/);
+    if(pendingScene){
+     const pending=await getTelegramCorrectionPending(msgChat);
+     if(pending){
+      try{
+       await telegramCorrectionRender(pending.post_id,pending.render_job_id,msgChat,"scene",Number(pendingScene[1])-1,pendingScene[2]);
+       await setTelegramCorrectionPending(msgChat,null);
+      }catch(e){console.warn("TELEGRAM scene correction failed",e.message);await telegramSend(msgChat,"⚠️ Correzione non riuscita: "+e.message);}
+      continue;
+     }
     }
     const reelCmd=msgText.match(/^\/(?:reel|archivio)(?:@\w+)?(?:\s+(.+))?$/i);
     if(reelCmd){
@@ -2152,7 +2178,7 @@ async function telegramApprovalTick(){
    const correctionAction=data.match(/^correct(normalize|scene|regen|cancel):([a-f0-9-]{36}):(\d+)$/);
    if(correctionAction){
     telegramHandled.add(data); const mode=correctionAction[1],renderJobId=correctionAction[2],postId=Number(correctionAction[3]);
-    if(mode==="cancel"){await telegramAnswerCallback(token,q.id,"Annullato.");await telegramSend(chat,"↩️ Correzione annullata.");continue;}
+    if(mode==="cancel"){await setTelegramCorrectionPending(chat,null);await telegramAnswerCallback(token,q.id,"Annullato.");await telegramSend(chat,"↩️ Correzione annullata.");continue;}
     if(mode==="scene"){await setTelegramCorrectionPending(chat,{chat_id:chat,post_id:postId,render_job_id:renderJobId});await telegramAnswerCallback(token,q.id,"Scrivi la correzione.");await telegramSend(chat,"Scrivimi il numero della scena e il nuovo testo così:\n2: Questo è il nuovo testo\n\nScene disponibili: 1–4.");continue;}
     try{await telegramAnswerCallback(token,q.id,"Rigenero.");await telegramCorrectionRender(postId,renderJobId,chat,mode==="normalize"?"normalize":"regen");}
     catch(e){telegramHandled.delete(data);console.warn("TELEGRAM correction failed",e.message);await telegramSend(chat,"⚠️ Correzione non riuscita: "+e.message);} continue;
@@ -3176,6 +3202,19 @@ server.listen(PORT,()=>{
  void pump();
  setTimeout(()=>void autoReelTick(),15000);
  runCommand().catch(e=>console.error("COMMAND error",e.message));
+ // One-time preview repair authorized by the owner; never authorize publication.
+ setTimeout(async()=>{
+  const requestId="fuoconero-correction-10811-editorial-names-v1";
+  try{
+   const st=await autoState();if(st[requestId])return;
+   const chat=process.env.FNS_TELEGRAM_CHAT_ID||await telegramChatId();
+   if(!chat){console.warn("PRESS correction missing Telegram chat");return;}
+   const job=await telegramCorrectionRender(10811,"24aeb16e-c29d-4d69-822c-c2268dc0f10b",chat,"normalize",null,"",requestId);
+   if(!job)throw new Error("missing correction job id");
+   const fresh=await autoState();fresh[requestId]=job;await saveAutoState(fresh);
+   console.log("PRESS correction preview queued",job);
+  }catch(e){console.warn("PRESS correction preview failed",e.message);}
+ },30000);
  importEditorialReview().catch(()=>console.warn("POETRY_REVIEW import failed; no automatic retry or publication"));
 });
 
