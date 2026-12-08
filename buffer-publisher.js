@@ -1,5 +1,15 @@
 // Buffer is used only after the existing Telegram publication approval.
 // A durable claim is never removed after an uncertain HTTP response.
+export function tiktokPoetryText({poetry,renderJobId,videoUrl,text=''}){
+ if(poetry==null)return text;
+ if(poetry.schema!=='fns-poetry-tiktok-v1'||poetry.category_id!==14831)throw new Error('Formato poesia TikTok non riconosciuto');
+ if(poetry.status!=='ready')throw new Error(poetry.reason||'Poesia TikTok da verificare: serve una nuova anteprima completa');
+ const file=new URL(videoUrl).searchParams.get('id');
+ if(poetry.render_job_id!==renderJobId||!file||poetry.drive_file_id!==file||!/^[a-f0-9]{64}$/.test(poetry.sha256||''))throw new Error('La didascalia TikTok non corrisponde al video approvato');
+ if(typeof poetry.caption!=='string'||!poetry.caption.trim()||poetry.caption.length>2200||poetry.caption_utf16_units!==poetry.caption.length)throw new Error('Didascalia TikTok oltre il limite: nessun testo tagliato');
+ if(poetry.requires_full_text_video&&!poetry.full_text_video_verified)throw new Error('Il video TikTok non contiene la poesia completa: serve una nuova anteprima');
+ return poetry.caption;
+}
 export function createBufferPublisher({redis,notify,env=process.env,fetchFn=fetch,service="tiktok"}){
  const channel=service==='twitter'?env.BUFFER_X_CHANNEL_ID:env.BUFFER_TIKTOK_CHANNEL_ID,key=env.BUFFER_API_KEY;
  const configured=!!(channel&&key);
@@ -19,11 +29,12 @@ export function createBufferPublisher({redis,notify,env=process.env,fetchFn=fetc
   if(data.channel?.id!==channel||String(data.channel?.service).toLowerCase()!==service)throw new Error('Il canale Buffer configurato non è '+service);
   await db();return {configured:true,connected:true,channelId:channel};
  }
- async function publish({renderJobId,videoUrl,text='',aiGenerated=false,mode='shareNow',dueAt=null}){
+ async function publish({renderJobId,videoUrl,text='',poetry=null,aiGenerated=false,mode='shareNow',dueAt=null}){
   if(!configured)return {disabled:true};
   // Threads publishes text-only; TikTok continues to require a public HTTPS video.
   if(service==='tiktok'){
    const u=new URL(videoUrl);if(u.protocol!=='https:')throw new Error('Buffer richiede un video HTTPS pubblico');
+   text=tiktokPoetryText({poetry,renderJobId,videoUrl,text});
   }
   const r=await db(),rk=recordKey(renderJobId);
   if(!['shareNow','customScheduled'].includes(mode))throw new Error('Invalid Buffer scheduling mode');

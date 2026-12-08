@@ -405,7 +405,7 @@ async function executeScheduledPublication(item){
  if(wantsReel&&bufferPublisher.configured&&item.buffer_tiktok!==false){
   try{
    if(!reelId)throw new Error("Buffer: manca il file pubblico Drive del Reel");
-   const bufferResult=await bufferPublisher.publish({renderJobId:item.render_job_id,videoUrl:"https://drive.usercontent.google.com/download?id="+encodeURIComponent(reelId)+"&export=download&confirm=t",text:item.reel?.caption||item.caption||item.title||"Fuoconero",aiGenerated:item.synthetic_media==="yes"});
+   const bufferResult=await bufferPublisher.publish({renderJobId:item.render_job_id,videoUrl:"https://drive.usercontent.google.com/download?id="+encodeURIComponent(reelId)+"&export=download&confirm=t",text:item.reel?.caption||item.caption||item.title||"Fuoconero",poetry:out.data.poetry_publication,aiGenerated:item.synthetic_media==="yes"});
    console.log("BUFFER TikTok result",item.render_job_id,bufferResult.status||"disabled",bufferResult.postId||"",bufferResult.existing?"existing":"new");
   }catch(e){console.warn("BUFFER TikTok failed; other destinations continue",item.render_job_id,e.message);}
  }
