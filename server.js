@@ -1263,6 +1263,58 @@ async function testOfficialPoetry(postId){
  }finally{autoReelBusy=false;}
 }
 
+// Editorial discovery is deliberately independent of the audio/render queue.
+// Read-only candidate scan; the private request import remains the only submit path.
+let editorialScanBusy=false,editorialPage=1,editorialOffset=0;
+async function editorialDiscoveryTick(){
+ if(!editorialReviewRequired()||editorialScanBusy)return;
+ editorialScanBusy=true;
+ try{
+  const review=await reviewRead(redisState());
+  const active=review.records[review.active];
+  if(active){
+   if(["approved","kept"].includes(active.status)){
+    const poem=await publishedPoemText(active.post_id,{strict:true});
+    if(poem){
+     const gate=reviewGate(review,active.post_id,poem);
+     if(gate.allow&&!gate.alreadyApplied){
+      const applied=await reviewWrite(redisState(),{type:"applied",id:active.id,hash:poemDigest(poem),now:Date.now()});
+      if(applied.result==="applied")console.log("POETRY_REVIEW applied",active.post_id,active.id);
+     }
+    }
+   }
+   return; // Never queue a second outstanding editorial decision.
+  }
+  const state=await autoState();
+  const pipeline=state.poetry_pipeline||{};
+  const rendered=new Set((state.poetry_rendered||[]).map(String));
+  const reviewed=new Set(Object.values(review.records).filter(x=>x.status==="applied").map(x=>String(x.post_id)));
+  const batch=await recentPublishedPoems(editorialPage);
+  if(!batch.length){editorialPage=1;editorialOffset=0;return;}
+  let checked=0;
+  while(editorialOffset<batch.length&&checked<5){
+   const post=batch[editorialOffset],id=String(post.id);
+   if([10770,1943].includes(Number(id))||rendered.has(id)||reviewed.has(id)||pipeline[id]||AUTO_POETRY_MANUAL_DONE.has(Number(id))||poetryHistoryEvidence(state,post)){editorialOffset++;continue;}
+   checked++;
+   const poem=await publishedPoemText(post.id,{strict:true});
+   if(!poem||poem.length<20||poem.length>4800){editorialOffset++;continue;}
+   const audio=await poetryAudioStatus(post.id,{strict:true});
+   if(audio.status!=="missing"||audio.audio_url||audio.drive_file_id){editorialOffset++;continue;}
+   const fresh=await reviewRead(redisState());
+   if(fresh.active)return;
+   const gate=reviewGate(fresh,post.id,poem);
+   if(!gate.allow&&gate.reason==="needs_review"){
+    console.log("POETRY_REVIEW candidate",post.id,poemDigest(poem),gate.reason);
+    return; // Keep offering the same candidate until a private proposal is imported.
+   }
+   editorialOffset++;
+  }
+  if(editorialOffset>=batch.length){editorialPage=batch.length<50?1:editorialPage+1;editorialOffset=0;}
+ }catch(e){console.warn("POETRY_REVIEW discovery failed",e.message);}
+ finally{editorialScanBusy=false;}
+}
+setInterval(()=>void editorialDiscoveryTick(),15*60*1000).unref();
+
 async function autoPoetryBranch(state){
  const pipeline=(state.poetry_pipeline&&typeof state.poetry_pipeline==="object")?state.poetry_pipeline:{};
  const rendered=new Set(Array.isArray(state.poetry_rendered)?state.poetry_rendered.map(String):[]);
@@ -1488,7 +1540,7 @@ async function autoPoetryBranch(state){
  if(editorialReviewRequired()){
   const gate=reviewGate(await reviewRead(redisState()),post.id,poem);
   if(!gate.allow){
-   console.log("POETRY_REVIEW candidate",post.id,poemDigest(poem),gate.reason);
+   console.log("AUTO_POETRY editorial gate",post.id,gate.reason);
    return;
   }
   if(!gate.alreadyApplied){
@@ -3218,6 +3270,7 @@ server.listen(PORT,()=>{
   }catch(e){console.warn("PRESS correction preview failed",e.message);}
  },30000);
  importEditorialReview().catch(()=>console.warn("POETRY_REVIEW import failed; no automatic retry or publication"));
+ setTimeout(()=>void editorialDiscoveryTick(),60000);
 });
 
 
