@@ -198,12 +198,56 @@ async function safePublishWorkerTick(label=""){
   return tick;
  }finally{publishWorkerTickBusy=false;}
 }
+// Only a confirmed, successful Instagram destination can trigger the sticker alert.
+function instagramStoryLink(destination){
+ const fallback="https://www.instagram.com/stories/fuoconero/";
+ try{
+  const u=new URL(String(destination?.result_url||""));
+  if(u.protocol==="https:"&&["instagram.com","www.instagram.com"].includes(u.hostname)&&!u.username&&!u.password&&/^\/stories\/fuoconero\/\d+\/?$/i.test(u.pathname)){
+   return {url:u.origin+u.pathname,exact:true};
+  }
+ }catch{}
+ return {url:fallback,exact:false};
+}
+async function notifyPublishedInstagramStory(destination,meta){
+ const story=instagramStoryLink(destination);
+ const url=meta.articleUrl;
+ if(!url)return false;
+ const publishedAt=Number(destination.updated_at);
+ const age=publishedAt>0?Math.max(0,Date.now()-publishedAt*1000):null;
+ const timing=age!==null&&age>=15*60*1000
+  ?"⚠️ La finestra di modifica potrebbe essere già scaduta: verifica nell’app."
+  :"⏳ Apri subito: Instagram consente modifiche entro 15 minuti dalla pubblicazione, se disponibili sul tuo account.";
+ const msg=["✅ Fuoconero — Story Instagram pubblicata",String(meta.title||"Fuoconero"),"",story.exact?"Apri direttamente questa storia.":"Link esatto non restituito da Instagram: apri le tue storie e seleziona quella indicata.",timing,"","Copia il link e aggiungi l’adesivo Link: ",url,"","Testo adesivo: Leggi su Fuoconero","Se non puoi modificare la storia, puoi recuperare il video e, se necessario, sostituirla manualmente."].join("\n");
+ const keyboard=[[{text:story.exact?"📱 APRI QUESTA STORIA":"📱 APRI LE TUE STORIE",url:story.url}],[{text:"📋 COPIA LINK ARTICOLO",copy_text:{text:url}}],[{text:"🔗 APRI ARTICOLO",url}]];
+ if(meta.storyDriveId)keyboard.push([{text:"⬇️ VIDEO DI RISERVA",url:"https://drive.google.com/uc?export=download&id="+encodeURIComponent(meta.storyDriveId)}]);
+ // Telegram copy_text is limited to 256 characters; retain plain text and link for long URLs.
+ if(url.length>256)keyboard.splice(1,1);
+ let sent=await telegramNotify(msg,keyboard);
+ if(!sent)sent=await telegramNotify(msg,keyboard.filter(row=>!row.some(button=>button.copy_text)));
+ return sent;
+}
 async function cleanupPublishedJob(jobId,storageId,meta={}){
  if(!jobId||!storageId)return false;
  // Meta can confirm publication more than an hour after accepting the upload.
  // 241 checks at 15s + 240*30s give at least a two-hour window.
  // A definitive destination error still exits immediately; no upload is retried.
  const maxConfirmationChecks=241;
+ let storyNoticeSent=false;
+ let storyFallbackSent=false;
+ async function checkStoryNotice(destinations){
+  if(!meta.storyPlan||meta.notify===false)return;
+  const ig=destinations.find(x=>x.target==="ig_story");
+  if(ig?.status==="success"&&!storyNoticeSent){
+   try{
+    storyNoticeSent=await notifyPublishedInstagramStory(ig,meta);
+   }catch(e){console.warn("IG story sticker notification failed",jobId,e.message);}
+  }else if(ig?.status==="error"&&!storyFallbackSent){
+   try{
+    storyFallbackSent=await notifyManualInstagramStory({redis:redisState(),renderJobId:meta.renderJobId,plan:meta.storyPlan,notify:telegramNotify});
+   }catch(e){console.warn("IG story manual fallback failed",jobId,e.message);}
+  }
+ }
  console.log("CLEANUP confirmation window",jobId,"at least 120 minutes");
  for(let attempt=0;attempt<maxConfirmationChecks;attempt++){
   await sleep(attempt===0?15000:30000);
@@ -211,7 +255,11 @@ async function cleanupPublishedJob(jobId,storageId,meta={}){
   if(job.status===429){console.warn("CLEANUP status rate limited",jobId);continue;}
   if(job.status!==200){console.warn("CLEANUP status unavailable",jobId,job.status);continue;}
   const destinations=Array.isArray(job.data?.destinations)?job.data.destinations:[];
+  // Do not wait for Facebook or the media cleanup grace period to alert the owner.
+  await checkStoryNotice(destinations);
   if(destinations.some(x=>x?.status==='error')){
+   const ig=destinations.find(x=>x.target==="ig_story");
+   if(meta.storyPlan&&ig&&!["success","error"].includes(ig.status))continue;
    await noteInstagramCooldownFromJob(job.data);
    console.warn("CLEANUP retained after publication error",jobId);
    if(meta.notify!==false)await telegramNotify("⚠️ Fuoconero Social\\nPubblicazione incompleta: "+(meta.title||jobId)+" ("+(meta.kind||"media")+").\\nIl file resta su Drive.");
@@ -235,6 +283,7 @@ async function cleanupPublishedJob(jobId,storageId,meta={}){
    if(meta.notify!==false)await telegramNotify("⚠️ Fuoconero Social\\nPubblicazione non ancora stabile per "+(meta.title||jobId)+". Il file resta su Drive.");
    return false;
   }
+  await checkStoryNotice(stable.data.destinations||[]);
   if(meta.notify!==false){
    const channelNames={ig_reel:"Instagram",ig_story:"Instagram",fb_reel:"Facebook",fb_story:"Facebook",youtube_short:"YouTube"};
    const channels=[...new Set((stable.data.destinations||[]).filter(x=>x.status==="success").map(x=>channelNames[x.target]||x.target).filter(Boolean))];
@@ -289,6 +338,10 @@ function findStorageId(output,kind){
 async function prepareAndConfirmScheduled(spec,driveFileId,suffix,existingStorageId=""){
  const id=spec.id+"-"+suffix;
  const targets=await targetsRespectingInstagramCooldown(spec.targets||[]);
+ if(spec.storyPlan&&(spec.targets||[]).includes("ig_story")&&!targets.includes("ig_story")){
+  try{await notifyManualInstagramStory({redis:redisState(),renderJobId:spec.render_job_id,plan:spec.storyPlan,notify:telegramNotify});}
+  catch(e){console.warn("IG story cooldown manual fallback failed",id,e.message);}
+ }
  if(!targets.length){
   console.log("SCHEDULE skipped: all requested targets are in cooldown",id);
   await telegramNotify("⏸️ Fuoconero Social\n"+(suffix==="story"?"Story":"Reel")+" non inviato: Instagram è ancora in pausa temporanea. "+(spec.title||""));
@@ -357,7 +410,7 @@ async function prepareAndConfirmScheduled(spec,driveFileId,suffix,existingStorag
   console.warn("SCHEDULE publication pending after confirm",id,postTick.status,JSON.stringify(postTick.data?.destinations||[]));
  }
  const finalStorageId=conf.data?.payload?.storage_id||prep.data?.payload?.storage_id||storageId;
- if(finalStorageId)void cleanupPublishedJob(prep.data.job_id,finalStorageId,{title:spec.title,kind:suffix,notify:true,keepDrive:spec.keep_story_drive===true});
+ if(finalStorageId)void cleanupPublishedJob(prep.data.job_id,finalStorageId,{title:spec.title,kind:suffix,notify:true,keepDrive:spec.keep_story_drive===true,storyPlan:suffix==="story"&&targets.includes("ig_story")?spec.storyPlan:null,articleUrl:reelSourceArticleUrl(spec),storyDriveId:driveFileId,renderJobId:spec.render_job_id});
  return prep.data.job_id;
 }
 function reelSourceArticleUrl(item){
@@ -409,8 +462,19 @@ async function executeScheduledPublication(item){
  if(!wantsReel&&!wantsStory)throw new Error("approved media unavailable "+item.id);
  const storyTargets=item.story?.targets||["ig_story","fb_story"];
  const manualStory=wantsStory?planManualInstagramStory({enabled:item.manual_instagram_story===true,targets:storyTargets,articleUrl:reelSourceArticleUrl(item),driveFileId:storyId,title:item.title,category:item.category}):{manual:false,targets:storyTargets};
- // Deliver before publishing other channels, so a failed hand-off never retries already published Reels.
- if(manualStory.manual)await notifyManualInstagramStory({redis:redisState(),renderJobId:item.render_job_id,plan:manualStory,notify:telegramNotify});
+ // Prefer automatic Instagram Stories with a prompt to add the Link sticker.
+ // Keep manual delivery for cooldowns, existing handoffs and the explicit rollback switch.
+ let autoInstagramStory=false;
+ if(manualStory.manual&&process.env.FNS_IG_STORY_MANUAL_ONLY!=="1"){
+  try{
+   const redis=redisState();
+   if(redis&&redis.status==="wait")await redis.connect();
+   const existingHandoff=redis?await redis.get("fns:manual-ig-story:v1:"+item.render_job_id):"unknown";
+   const permitted=await targetsRespectingInstagramCooldown(storyTargets);
+   autoInstagramStory=!existingHandoff&&permitted.includes("ig_story");
+  }catch(e){console.warn("IG story mode check failed; keeping manual mode",e.message);}
+ }
+ if(manualStory.manual&&!autoInstagramStory)await notifyManualInstagramStory({redis:redisState(),renderJobId:item.render_job_id,plan:manualStory,notify:telegramNotify});
  if(wantsReel&&bufferPublisher.configured&&item.buffer_tiktok!==false){
   try{
    if(!reelId)throw new Error("Buffer: manca il file pubblico Drive del Reel");
@@ -419,7 +483,8 @@ async function executeScheduledPublication(item){
   }catch(e){console.warn("BUFFER TikTok failed; other destinations continue",item.render_job_id,e.message);}
  }
  if(wantsReel)await prepareAndConfirmScheduled({...item,...item.reel,id:attemptId,targets:item.reel?.targets||["ig_reel","fb_reel","youtube_short"]},reelId,"reel",reelStorageId);
- if(wantsStory&&manualStory.targets.length)await prepareAndConfirmScheduled({...item,...item.story,id:attemptId,targets:manualStory.targets,keep_story_drive:manualStory.manual},storyId,"story",storyStorageId);
+ const finalStoryTargets=autoInstagramStory?storyTargets:manualStory.targets;
+ if(wantsStory&&finalStoryTargets.length)await prepareAndConfirmScheduled({...item,...item.story,id:attemptId,targets:finalStoryTargets,keep_story_drive:manualStory.manual,storyPlan:autoInstagramStory?manualStory:null},storyId,"story",storyStorageId);
  console.log("SCHEDULE complete",item.id);
 }
 function schedulePublicationItem(item){
