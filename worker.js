@@ -199,6 +199,21 @@ export function worker(wp,options={}){
     for(const p of plans)if(p?.music)p.music={...p.music,url:categoryMusicUrl,drive_file_id:"",source:"category_jingle",category};
     console.log('RENDER category jingle',job.post_id,category);
    }
+   // Resolve the canonical article URL for the graphic CTA; never link to the homepage.
+   if(job.plans.story){
+    const id=Number(job.post_id);
+    if(Number.isSafeInteger(id)&&id>0){
+     let articleUrl="https://fuoconero.com/?p="+id;
+     try{
+      const response=await fetch("https://fuoconero.com/wp-json/wp/v2/posts/"+id+"?_fields=id,link,status",{signal:AbortSignal.timeout(10000),redirect:"error"});
+      if(response.ok){
+       const post=await response.json(),url=new URL(post.link);
+       if(Number(post.id)===id&&post.status==="publish"&&url.protocol==="https:"&&["fuoconero.com","www.fuoconero.com"].includes(url.hostname)&&!url.username&&!url.password&&!url.port&&url.pathname!=="/")articleUrl=url.href;
+      }
+     }catch(e){console.warn("STORY QR canonical lookup failed; using WordPress post-ID URL",id);}
+     job.plans.story={...job.plans.story,article_qr_url:articleUrl,article_short_url:"https://fuoconero.com/?p="+id};
+    }
+   }
    const first=plans[0];
    if(first?.music?.url){shared.music=join(sharedDir,'music.audio');await download(first.music.url,shared.music);}
    const imageUrls=[...new Set(plans.flatMap(p=>p.images||[]).map(x=>x.url))];for(let i=0;i<imageUrls.length;i++){const file=join(sharedDir,'image-'+i);await download(imageUrls[i],file);shared.images[imageUrls[i]]=file;}
