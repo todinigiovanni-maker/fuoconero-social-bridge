@@ -1,13 +1,28 @@
 {
-  "id": "between-god-good-text-relaunch-20261203",
-  "action": "publish_text_socials",
-  "confirmed": true,
-  "targets": [
-    "threads",
-    "twitter"
-  ],
-  "texts": {
-    "threads": "Tra GOD e GOOD c'è una sola lettera. Ma quanta distanza c'è tra credere nel bene e farlo davvero?\n\nBetween God and Good – Fuoconero. Questa volta con la mia voce.\n\n🎧 Ascolta e leggi il testo:\nhttps://fuoconero.com/2026/09/06/between-god-and-good-e-ora-disponibile-su-spotify/\n\n#Fuoconero #BetweenGodAndGood",
-    "twitter": "Tra GOD e GOOD c'è una sola lettera. Ma quanta distanza c'è tra credere nel bene e farlo davvero?\n🎧 Between God and Good, con la mia voce.\nhttps://fuoconero.com/2026/09/06/between-god-and-good-e-ora-disponibile-su-spotify/\n#Fuoconero"
-  }
+  "id": "percorsi-ig-story-only-recovery-20261209-v1",
+  "action": "scheduled_publish_batch",
+  "items": [
+    {
+      "id": "percorsi-3590-ig-story-only-20261209-v1",
+      "render_job_id": "27204813-58af-43fc-a2df-9e7cfd7c81d0",
+      "post_id": 3590,
+      "category": "poesie",
+      "article_url": "https://fuoconero.com/2024/12/02/percorsi/",
+      "title": "Percorsi…",
+      "publish_at": "2026-12-09T10:27:00Z",
+      "manual_instagram_story": true,
+      "retry_missing_ig_story": true,
+      "buffer_tiktok": false,
+      "reel": false,
+      "story": {
+        "targets": [
+          "ig_story"
+        ],
+        "caption": "Percorsi…\n\n#Fuoconero #Poesie"
+      },
+      "youtube_privacy": "public",
+      "made_for_kids": "no",
+      "synthetic_media": "no"
+    }
+  ]
 }
