@@ -1,28 +1,4 @@
 {
-  "id": "percorsi-ig-story-only-recovery-20261209-v1",
-  "action": "scheduled_publish_batch",
-  "items": [
-    {
-      "id": "percorsi-3590-ig-story-only-20261209-v1",
-      "render_job_id": "27204813-58af-43fc-a2df-9e7cfd7c81d0",
-      "post_id": 3590,
-      "category": "poesie",
-      "article_url": "https://fuoconero.com/2024/12/02/percorsi/",
-      "title": "Percorsi…",
-      "publish_at": "2026-12-09T10:27:00Z",
-      "manual_instagram_story": true,
-      "retry_missing_ig_story": true,
-      "buffer_tiktok": false,
-      "reel": false,
-      "story": {
-        "targets": [
-          "ig_story"
-        ],
-        "caption": "Percorsi…\n\n#Fuoconero #Poesie"
-      },
-      "youtube_privacy": "public",
-      "made_for_kids": "no",
-      "synthetic_media": "no"
-    }
-  ]
+  "id": "story-qr-20261209",
+  "action": "noop"
 }
