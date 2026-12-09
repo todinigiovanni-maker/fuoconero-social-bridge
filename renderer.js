@@ -4,6 +4,7 @@ import {readFile,writeFile,stat} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {createCanvas,GlobalFonts,loadImage} from '@napi-rs/canvas';
 import sharp from 'sharp';
+import QRCode from 'qrcode';
 import ffmpeg from 'ffmpeg-static';
 import probe from 'ffprobe-static';
 GlobalFonts.registerFromPath(new URL('./node_modules/dejavu-fonts-ttf/ttf/DejaVuSans-Bold.ttf',import.meta.url).pathname,'FNS Sans');
@@ -50,6 +51,37 @@ function text(ctx,lines,rect,size,color,align,font){
  const x=align==='center'?rect.x+rect.width/2:align==='right'?rect.x+rect.width:rect.x;
  const y=rect.y+(rect.height-lines.length*size*1.2)/2;lines.forEach((s,i)=>ctx.fillText(s,x,y+i*size*1.2));
 }
+// Story-only visual call to action. QR is encoded locally, with no external service.
+export function storyLinkPanel(ctx,plan){
+ const url=plan.article_qr_url;
+ if(!url)return false;
+ const u=new URL(url);
+ if(u.protocol!=="https:"||!["fuoconero.com","www.fuoconero.com"].includes(u.hostname)||u.username||u.password||u.port)return false;
+ const v=plan.preset.layout.visual;
+ const left=Math.max(60,v.x),right=Math.min(1020,v.x+v.width),top=Math.max(220,v.y),bottom=Math.min(1640,v.y+v.height);
+ const w=Math.min(840,right-left),h=Math.min(540,bottom-top);
+ if(w<300||h<290){console.warn("STORY QR visual area too small");return false;}
+ const qr=QRCode.create(u.href,{errorCorrectionLevel:"M"}).modules;
+ const moduleSize=Math.floor(Math.min(w-32,h-126,340)/(qr.size+8));
+ if(moduleSize<3){console.warn("STORY QR cannot fit readable modules");return false;}
+ const qsize=(qr.size+8)*moduleSize;
+ const x=Math.round((left+right-w)/2),y=Math.round((top+bottom-h)/2);
+ const qx=Math.round(x+(w-qsize)/2),qy=y+50;
+ ctx.save();
+ ctx.fillStyle="#101010";ctx.fillRect(x,y,w,h);
+ ctx.strokeStyle="#c6a45f";ctx.lineWidth=3;ctx.strokeRect(x+2,y+2,w-4,h-4);
+ ctx.textAlign="center";ctx.textBaseline="middle";
+ ctx.fillStyle="#f5d894";ctx.font='bold 30px "FNS Sans"';ctx.fillText("Leggi su Fuoconero",x+w/2,y+26,w-24);
+ ctx.fillStyle="#ffffff";ctx.fillRect(qx,qy,qsize,qsize);
+ ctx.fillStyle="#000000";
+ for(let row=0;row<qr.size;row++)for(let col=0;col<qr.size;col++)if(qr.get(row,col))ctx.fillRect(qx+(col+4)*moduleSize,qy+(row+4)*moduleSize,moduleSize,moduleSize);
+ ctx.fillStyle="#ffffff";ctx.font='24px "FNS Sans"';ctx.fillText("Inquadra il QR code",x+w/2,qy+qsize+21,w-20);
+ const visible=u.href.replace(/^https:\/\//,"");
+ const short=String(plan.article_short_url||u.href).replace(/^https:\/\//,"");
+ ctx.font='23px "FNS Sans"';
+ ctx.fillText(ctx.measureText(visible).width<=w-24?visible:short,x+w/2,qy+qsize+48,w-24);
+ ctx.restore();return true;
+}
 export async function render(plan,dir,fetchAsset=download,shared={},outputKind='reel'){
  dir=resolve(dir);const p=plan.preset;let sceneCards=cards(plan);const font=family(p,plan.brand);let duration=sceneCards.reduce((a,b)=>a+b.duration,0);
  console.log('RENDER phase music-download start');const music=shared.music||join(dir,'music.audio');if(!shared.music)await fetchAsset(plan.music.url,music);console.log('RENDER phase music-download end',shared.music?'cached':'downloaded');
@@ -88,7 +120,9 @@ export async function render(plan,dir,fetchAsset=download,shared={},outputKind='
   text(ctx,wrap(ctx,plan.category_label,p.layout.header.width),p.layout.header,p.typography.category_size,p.style.accent_color,p.style.text_align,font);
   text(ctx,c.lines,p.layout.body,p.typography.body_size,p.style.text_color,p.style.text_align,font);
   ctx.font=`${p.typography.cta_size}px "${font}"`;text(ctx,wrap(ctx,p.cta,p.layout.cta.width),p.layout.cta,p.typography.cta_size,p.style.accent_color,p.style.text_align,font);
-  if(logo){ctx.globalAlpha=p.logo.opacity;ctx.drawImage(logo,p.logo.x,p.logo.y);ctx.globalAlpha=1;}await writeFile(overlay,canvas.toBuffer('image/png'));
+  if(logo){ctx.globalAlpha=p.logo.opacity;ctx.drawImage(logo,p.logo.x,p.logo.y);ctx.globalAlpha=1;}
+  if(outputKind==='story'&&i===sceneCards.length-1&&plan.article_qr_url){try{if(storyLinkPanel(ctx,plan))console.log('STORY QR overlay added');}catch(e){console.warn('STORY QR overlay skipped',e.message);}}
+  await writeFile(overlay,canvas.toBuffer('image/png'));
   console.log('RENDER phase scene ready',i+1,'of',sceneCards.length);
   const part=join(dir,`scene-${i}.mp4`);
   const filter=`[0:v][1:v]overlay=${v.x}:${v.y}[b];[b][2:v]overlay=0:0,format=yuv420p,trim=duration=${c.duration},setpts=PTS-STARTPTS[out]`;
