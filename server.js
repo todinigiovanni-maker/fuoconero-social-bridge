@@ -1,7 +1,7 @@
 import http from "node:http";
 import {worker} from "./worker.js";
 import {planManualInstagramStory,notifyManualInstagramStory} from "./manual-instagram-story.js";
-import {createBufferPublisher} from "./buffer-publisher.js";
+import {appendArticleLink,createBufferPublisher} from "./buffer-publisher.js";
 import crypto from "node:crypto";
 import {readFile,writeFile,mkdtemp,rm,stat} from "node:fs/promises";
 import {createReadStream,createWriteStream} from "node:fs";
@@ -436,7 +436,7 @@ function reelSourceArticleUrl(item){
  const candidates=[item?.article_url,item?.articleUrl,item?.post_url,item?.postUrl,item?.permalink,item?.url,item?.link,item?.reel?.article_url,item?.reel?.post_url,item?.reel?.permalink,item?.reel?.url,item?.reel?.link];
  for(const value of candidates){
   if(typeof value!=="string")continue;
-  try{const u=new URL(value);if(u.protocol==="https:"&&/(^|\.)fuoconero\.com$/i.test(u.hostname)&&u.pathname!=="/")return u.toString();}catch{}
+  try{const u=new URL(value);if(u.protocol==="https:"&&["fuoconero.com","www.fuoconero.com"].includes(u.hostname)&&!u.username&&!u.password&&!u.port&&(u.pathname!=="/"||/^\d+$/.test(u.searchParams.get("p")||"")))return u.toString();}catch{}
  }
  return null;
 }
@@ -467,14 +467,21 @@ async function executeScheduledPublication(item){
  const wantsReel=explicitKinds?!!item.reel:!!(reelId||reelStorageId);
  const wantsStory=explicitKinds?!!item.story:!!(storyId||storyStorageId);
  // Resolve the published WordPress permalink when a scheduled render omits it.
+ const postId=Number(item.post_id||item.postId||item.reel?.post_id||out.data?.post_id||out.data?.postId);
  if(!reelSourceArticleUrl(item)){
-  const postId=Number(item.post_id||item.postId||item.reel?.post_id||out.data?.post_id||out.data?.postId);
   if(Number.isInteger(postId)&&postId>0){
    try{
     const post=await publishedPostById(postId);
     if(post?.link)item={...item,article_url:post.link};
    }catch(e){console.warn("BUFFER article lookup failed",postId,e.message);}
   }
+ }
+ const articleUrl=reelSourceArticleUrl(item);
+ const shortArticleUrl=Number.isSafeInteger(postId)&&postId>0&&articleUrl?"https://fuoconero.com/?p="+postId:null;
+ // Article-based Reel jobs must not silently lose their destination.
+ if(wantsReel&&Number.isSafeInteger(postId)&&postId>0&&!articleUrl){
+  await telegramNotify("⚠️ Fuoconero: Reel non inviato, permalink articolo non verificato (post "+postId+").");
+  throw new Error("Article permalink unavailable for Reel "+item.id);
  }
  if(wantsReel&&!reelId&&!reelStorageId)throw new Error("approved Reel media unavailable "+item.id);
  if(wantsStory&&!storyId&&!storyStorageId)throw new Error("approved Story media unavailable "+item.id);
@@ -499,7 +506,7 @@ async function executeScheduledPublication(item){
  if(wantsReel&&bufferPublisher.configured&&item.buffer_tiktok!==false){
   try{
    if(!reelId)throw new Error("Buffer: manca il file pubblico Drive del Reel");
-   const bufferResult=await bufferPublisher.publish({renderJobId:item.render_job_id,videoUrl:"https://drive.usercontent.google.com/download?id="+encodeURIComponent(reelId)+"&export=download&confirm=t",text:item.reel?.caption||item.caption||item.title||"Fuoconero",poetry:out.data.poetry_publication,aiGenerated:item.synthetic_media==="yes"});
+   const bufferResult=await bufferPublisher.publish({renderJobId:item.render_job_id,videoUrl:"https://drive.usercontent.google.com/download?id="+encodeURIComponent(reelId)+"&export=download&confirm=t",text:item.reel?.caption||item.caption||item.title||"Fuoconero",poetry:out.data.poetry_publication,articleUrl,shortArticleUrl,aiGenerated:item.synthetic_media==="yes"});
    console.log("BUFFER TikTok result",item.render_job_id,bufferResult.status||"disabled",bufferResult.postId||"",bufferResult.existing?"existing":"new");
    // Inform the owner of the optional native link workflow without claiming a Buffer ID is a TikTok video URL.
    const article=reelSourceArticleUrl(item);
@@ -513,7 +520,14 @@ async function executeScheduledPublication(item){
    }
   }catch(e){console.warn("BUFFER TikTok failed; other destinations continue",item.render_job_id,e.message);}
  }
- if(wantsReel)await prepareAndConfirmScheduled({...item,...item.reel,id:attemptId,targets:item.reel?.targets||["ig_reel","fb_reel","youtube_short"]},reelId,"reel",reelStorageId);
+ if(wantsReel){
+  const reelSpec={...item,...item.reel,id:attemptId,targets:item.reel?.targets||["ig_reel","fb_reel","youtube_short"]};
+  if(articleUrl){
+   reelSpec.caption=appendArticleLink(reelSpec.caption||reelSpec.title||"Fuoconero",articleUrl,2200,shortArticleUrl);
+   reelSpec.facebook_caption=appendArticleLink(reelSpec.facebook_caption||reelSpec.caption,articleUrl,2200,shortArticleUrl);
+  }
+  await prepareAndConfirmScheduled(reelSpec,reelId,"reel",reelStorageId);
+ }
  const finalStoryTargets=autoInstagramStory?storyTargets:manualStory.targets;
  if(wantsStory&&finalStoryTargets.length)await prepareAndConfirmScheduled({...item,...item.story,id:attemptId,targets:finalStoryTargets,keep_story_drive:manualStory.manual,storyPlan:autoInstagramStory?manualStory:null},storyId,"story",storyStorageId);
  console.log("SCHEDULE complete",item.id);
@@ -835,8 +849,8 @@ function autoPublicationMeta(post,category){
  const hashtags=tag==="#Fuoconero"?["#Fuoconero"]:["#Fuoconero",tag];
  const credit=Number(post.id)===10811?"\n\nMontaggio: Erika Fiacchi (@erikartemozioni). Presentazione organizzata da @aps_artisticdefense.":"";
  const facebookCredit=Number(post.id)===10811?"\n\nMontaggio: Erika Fiacchi. Presentazione organizzata da Artistic Defense.":"";
- const caption=(title+credit+"\n\n"+hashtags.join(" ")).trim();
  const link=post.link||BASE+"/?p="+post.id;
+ const caption=appendArticleLink((title+credit+"\n\n"+hashtags.join(" ")).trim(),link,2200,"https://fuoconero.com/?p="+post.id);
  return {title,article_url:link,caption,facebook_caption:(title+facebookCredit+"\n\n"+link+"\n\n"+hashtags.join(" ")).trim(),hashtags};
 }
 const autoRetryTimers=new Map();
@@ -3129,7 +3143,7 @@ const pump=worker(async(method,path,payload)=>{
    attempt_id:"recovery-"+job.render_job_id+"-"+Date.now(),
    render_job_id:job.render_job_id,
    publish_at:new Date().toISOString(),
-   title:pub.title,caption:pub.caption,facebook_caption:pub.facebook_caption,
+   post_id:recoverId,article_url:pub.article_url,title:pub.title,caption:pub.caption,facebook_caption:pub.facebook_caption,
    reel:{targets:["ig_reel","fb_reel","youtube_short"]},
    story:false,
    youtube_privacy:"public",made_for_kids:"no",synthetic_media:"no"
