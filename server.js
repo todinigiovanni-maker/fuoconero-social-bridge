@@ -490,7 +490,9 @@ async function executeScheduledPublication(item){
    if(redis&&redis.status==="wait")await redis.connect();
    const existingHandoff=redis?await redis.get("fns:manual-ig-story:v1:"+item.render_job_id):"unknown";
    const permitted=await targetsRespectingInstagramCooldown(storyTargets);
-   autoInstagramStory=!existingHandoff&&permitted.includes("ig_story");
+   // Explicit owner-authorized recovery of a missing Instagram Story only. Never replay a Reel or Facebook Story.
+   const missingStoryRecovery=item.retry_missing_ig_story===true&&!wantsReel&&storyTargets.length===1&&storyTargets[0]==="ig_story";
+   autoInstagramStory=(!existingHandoff||missingStoryRecovery)&&permitted.includes("ig_story");
   }catch(e){console.warn("IG story mode check failed; keeping manual mode",e.message);}
  }
  if(manualStory.manual&&!autoInstagramStory)await notifyManualInstagramStory({redis:redisState(),renderJobId:item.render_job_id,plan:manualStory,notify:telegramNotify});
