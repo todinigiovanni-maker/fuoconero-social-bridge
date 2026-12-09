@@ -1,5 +1,6 @@
 import http from "node:http";
 import {worker} from "./worker.js";
+import {planManualInstagramStory,notifyManualInstagramStory} from "./manual-instagram-story.js";
 import {createBufferPublisher} from "./buffer-publisher.js";
 import crypto from "node:crypto";
 import {readFile,writeFile,mkdtemp,rm,stat} from "node:fs/promises";
@@ -250,6 +251,10 @@ async function cleanupPublishedJob(jobId,storageId,meta={}){
    if(meta.notify!==false)await telegramNotify("📦 Fuoconero Social\\nReel spostato in “TikTok - Da pubblicare” — "+(meta.title||jobId)+".");
    return true;
   }
+  if(meta.kind==="story"&&meta.keepDrive){
+   console.log("CLEANUP retained for manual Instagram Story",jobId);
+   return true;
+  }
   const del=await wp("POST","/storage/delete",{request_id:"cleanup-"+jobId,storage_id:storageId});
   console.log("CLEANUP result",jobId,del.status,JSON.stringify(del.data));
   if(del.status<200||del.status>=300){
@@ -352,7 +357,7 @@ async function prepareAndConfirmScheduled(spec,driveFileId,suffix,existingStorag
   console.warn("SCHEDULE publication pending after confirm",id,postTick.status,JSON.stringify(postTick.data?.destinations||[]));
  }
  const finalStorageId=conf.data?.payload?.storage_id||prep.data?.payload?.storage_id||storageId;
- if(finalStorageId)void cleanupPublishedJob(prep.data.job_id,finalStorageId,{title:spec.title,kind:suffix,notify:true});
+ if(finalStorageId)void cleanupPublishedJob(prep.data.job_id,finalStorageId,{title:spec.title,kind:suffix,notify:true,keepDrive:spec.keep_story_drive===true});
  return prep.data.job_id;
 }
 function reelSourceArticleUrl(item){
@@ -402,6 +407,10 @@ async function executeScheduledPublication(item){
  if(wantsReel&&!reelId&&!reelStorageId)throw new Error("approved Reel media unavailable "+item.id);
  if(wantsStory&&!storyId&&!storyStorageId)throw new Error("approved Story media unavailable "+item.id);
  if(!wantsReel&&!wantsStory)throw new Error("approved media unavailable "+item.id);
+ const storyTargets=item.story?.targets||["ig_story","fb_story"];
+ const manualStory=wantsStory?planManualInstagramStory({enabled:item.manual_instagram_story===true,targets:storyTargets,articleUrl:reelSourceArticleUrl(item),driveFileId:storyId,title:item.title,category:item.category}):{manual:false,targets:storyTargets};
+ // Deliver before publishing other channels, so a failed hand-off never retries already published Reels.
+ if(manualStory.manual)await notifyManualInstagramStory({redis:redisState(),renderJobId:item.render_job_id,plan:manualStory,notify:telegramNotify});
  if(wantsReel&&bufferPublisher.configured&&item.buffer_tiktok!==false){
   try{
    if(!reelId)throw new Error("Buffer: manca il file pubblico Drive del Reel");
@@ -410,7 +419,7 @@ async function executeScheduledPublication(item){
   }catch(e){console.warn("BUFFER TikTok failed; other destinations continue",item.render_job_id,e.message);}
  }
  if(wantsReel)await prepareAndConfirmScheduled({...item,...item.reel,id:attemptId,targets:item.reel?.targets||["ig_reel","fb_reel","youtube_short"]},reelId,"reel",reelStorageId);
- if(wantsStory)await prepareAndConfirmScheduled({...item,...item.story,id:attemptId,targets:item.story?.targets||["ig_story","fb_story"]},storyId,"story",storyStorageId);
+ if(wantsStory&&manualStory.targets.length)await prepareAndConfirmScheduled({...item,...item.story,id:attemptId,targets:manualStory.targets,keep_story_drive:manualStory.manual},storyId,"story",storyStorageId);
  console.log("SCHEDULE complete",item.id);
 }
 function schedulePublicationItem(item){
@@ -1024,7 +1033,7 @@ async function approvalQueueTick(){
    if(!hasReel&&!hasStory)throw new Error("approved Drive media unavailable");
    const mediaLabel=hasReel&&hasStory?"Reel + Story":hasReel?"Reel":"Story";
    await telegramNotify("🚀 Fuoconero Social\nÈ arrivato il suo turno in coda. Pubblico "+mediaLabel+": "+publication.title);
-   await executeScheduledPublication({id:"queue-"+item.render_job_id,attempt_id:"queue-"+item.render_job_id+"-"+Date.now(),render_job_id:item.render_job_id,publish_at:new Date().toISOString(),title:publication.title,caption:publication.caption,facebook_caption:publication.facebook_caption,youtube_privacy:"public",made_for_kids:"no",synthetic_media:"no"});
+   await executeScheduledPublication({id:"queue-"+item.render_job_id,attempt_id:"queue-"+item.render_job_id+"-"+Date.now(),render_job_id:item.render_job_id,post_id:item.post_id,category,article_url:publication.article_url,manual_instagram_story:true,publish_at:new Date().toISOString(),title:publication.title,caption:publication.caption,facebook_caption:publication.facebook_caption,youtube_privacy:"public",made_for_kids:"no",synthetic_media:"no"});
    state.approval_queue=(state.approval_queue||[]).filter(x=>x.render_job_id!==item.render_job_id);await saveAutoState(state);
   }catch(e){
    if(isMixedPublicationError(e.message)){
@@ -2226,7 +2235,7 @@ async function telegramApprovalTick(){
     const mediaLabel=hasReel&&hasStory?"Reel + Story":hasReel?"Reel":"Story";
     await telegramNotify("🚀 Fuoconero Social\\nApprovazione ricevuta da Telegram. Pubblico "+mediaLabel+": "+publication.title);
     await executeScheduledPublication({
-     id:"telegram-"+renderJobId,attempt_id:"telegram-"+renderJobId+"-"+Date.now(),render_job_id:renderJobId,publish_at:new Date().toISOString(),
+     id:"telegram-"+renderJobId,attempt_id:"telegram-"+renderJobId+"-"+Date.now(),render_job_id:renderJobId,post_id:postId,category,article_url:publication.article_url,manual_instagram_story:true,publish_at:new Date().toISOString(),
      title:publication.title,caption:publication.caption,facebook_caption:publication.facebook_caption,
      youtube_privacy:"public",made_for_kids:"no",synthetic_media:"no"
     });
