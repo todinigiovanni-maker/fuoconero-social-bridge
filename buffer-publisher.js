@@ -1,5 +1,26 @@
 // Buffer is used only after the existing Telegram publication approval.
 // A durable claim is never removed after an uncertain HTTP response.
+// Keep original captions (including verse line breaks and credits); never truncate a poem.
+export function appendArticleLink(caption,articleUrl,max=2200,shortUrl=null){
+ const original=String(caption??"").trimEnd();
+ if(!articleUrl)return original;
+ const urls=[articleUrl,shortUrl].filter(Boolean).map(value=>{
+  const u=new URL(value);
+  if(u.protocol!=="https:"||!["fuoconero.com","www.fuoconero.com"].includes(u.hostname)||u.username||u.password||u.port||(u.pathname==="/"&&!/^\d+$/.test(u.searchParams.get("p")||"")))throw new Error("Link articolo non valido");
+  return u.href;
+ });
+ const present=(original.match(/https?:\/\/[^\s<>"']+/g)||[]).some(value=>{
+  try{return urls.includes(new URL(value.replace(/[.,;!?)\]]+$/,"")).href);}catch{return false;}
+ });
+ if(present&&original.length<=max)return original;
+ for(const url of urls){
+  for(const label of ["🔥 Leggi l’articolo completo: ",""]){
+   const next=original+(original?"\n\n":"")+label+url;
+   if(next.length<=max)return next;
+  }
+ }
+ throw new Error("Didascalia e link articolo oltre il limite: nessun testo tagliato");
+}
 export function tiktokPoetryText({poetry,renderJobId,videoUrl,text=''}){
  if(poetry==null)return text;
  if(poetry.schema!=='fns-poetry-tiktok-v1'||poetry.category_id!==14831)throw new Error('Formato poesia TikTok non riconosciuto');
@@ -29,12 +50,13 @@ export function createBufferPublisher({redis,notify,env=process.env,fetchFn=fetc
   if(data.channel?.id!==channel||String(data.channel?.service).toLowerCase()!==service)throw new Error('Il canale Buffer configurato non è '+service);
   await db();return {configured:true,connected:true,channelId:channel};
  }
- async function publish({renderJobId,videoUrl,text='',poetry=null,aiGenerated=false,mode='shareNow',dueAt=null}){
+ async function publish({renderJobId,videoUrl,text='',poetry=null,articleUrl=null,shortArticleUrl=null,aiGenerated=false,mode='shareNow',dueAt=null}){
   if(!configured)return {disabled:true};
   // Threads publishes text-only; TikTok continues to require a public HTTPS video.
   if(service==='tiktok'){
    const u=new URL(videoUrl);if(u.protocol!=='https:')throw new Error('Buffer richiede un video HTTPS pubblico');
    text=tiktokPoetryText({poetry,renderJobId,videoUrl,text});
+   if(articleUrl)text=appendArticleLink(text,articleUrl,2200,shortArticleUrl);
   }
   const r=await db(),rk=recordKey(renderJobId);
   if(!['shareNow','customScheduled'].includes(mode))throw new Error('Invalid Buffer scheduling mode');
