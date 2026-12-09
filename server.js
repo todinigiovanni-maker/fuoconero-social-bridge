@@ -287,7 +287,26 @@ async function cleanupPublishedJob(jobId,storageId,meta={}){
   if(meta.notify!==false){
    const channelNames={ig_reel:"Instagram",ig_story:"Instagram",fb_reel:"Facebook",fb_story:"Facebook",youtube_short:"YouTube"};
    const channels=[...new Set((stable.data.destinations||[]).filter(x=>x.status==="success").map(x=>channelNames[x.target]||x.target).filter(Boolean))];
-   await telegramNotify("✅ Fuoconero Social\n"+(meta.kind==="story"?"Story":"Reel")+" pubblicat"+(meta.kind==="story"?"a":"o")+": "+(meta.title||"Fuoconero")+"\n"+channels.join(", "));
+   const published=(stable.data.destinations||[]).filter(x=>x.status==="success");
+   let message="✅ Fuoconero Social\n"+(meta.kind==="story"?"Story":"Reel")+" pubblicat"+(meta.kind==="story"?"a":"o")+": "+(meta.title||"Fuoconero")+"\n"+channels.join(", ");
+   const keyboard=[];
+   const article=meta.articleUrl;
+   if(article&&published.some(x=>x.target==="fb_story")){
+    message+="\n\nFacebook: il link si aggiunge durante la creazione in Meta Business Suite. La storia automatica è già pubblicata: non ricondividerla senza verificare, per evitare doppioni.";
+    keyboard.push([{text:"📘 META BUSINESS SUITE",url:"https://business.facebook.com/latest/"}]);
+    if(meta.keepDrive&&meta.storyDriveId)keyboard.push([{text:"⬇️ VIDEO STORY",url:"https://drive.google.com/uc?export=download&id="+encodeURIComponent(meta.storyDriveId)}]);
+   }
+   if(article&&published.some(x=>x.target==="youtube_short")){
+    message+="\n\nYouTube: i link nelle descrizioni Shorts non sono cliccabili. Usa il link del profilo del canale; verificane la presenza in YouTube Studio.";
+    keyboard.push([{text:"▶️ YOUTUBE STUDIO",url:"https://studio.youtube.com/"}]);
+   }
+   if(article&&keyboard.length){
+    message+="\n\nArticolo: "+article;
+    if(article.length<=256)keyboard.push([{text:"📋 COPIA LINK ARTICOLO",copy_text:{text:article}}]);
+    keyboard.push([{text:"🔗 APRI ARTICOLO",url:article}]);
+   }
+   let sent=await telegramNotify(message,keyboard);
+   if(!sent&&keyboard.some(row=>row.some(button=>button.copy_text)))await telegramNotify(message,keyboard.filter(row=>!row.some(button=>button.copy_text)));
   }
   if(meta.kind==="reel"){
    const arc=await wp("POST","/storage/archive-tiktok",{request_id:"archive-tiktok-"+jobId,storage_id:storageId});
@@ -480,6 +499,16 @@ async function executeScheduledPublication(item){
    if(!reelId)throw new Error("Buffer: manca il file pubblico Drive del Reel");
    const bufferResult=await bufferPublisher.publish({renderJobId:item.render_job_id,videoUrl:"https://drive.usercontent.google.com/download?id="+encodeURIComponent(reelId)+"&export=download&confirm=t",text:item.reel?.caption||item.caption||item.title||"Fuoconero",poetry:out.data.poetry_publication,aiGenerated:item.synthetic_media==="yes"});
    console.log("BUFFER TikTok result",item.render_job_id,bufferResult.status||"disabled",bufferResult.postId||"",bufferResult.existing?"existing":"new");
+   // Inform the owner of the optional native link workflow without claiming a Buffer ID is a TikTok video URL.
+   const article=reelSourceArticleUrl(item);
+   if(article&&bufferResult.postId&&!bufferResult.existing){
+    const status=bufferResult.status==="sent"?"Video confermato da Buffer.":"Video inviato a Buffer: attendi la conferma prima di modificarlo.";
+    const msg=["🎵 Fuoconero — TikTok",String(item.title||"Fuoconero"),status,"Se il tuo account mostra Aggiungi link / Destination Link, puoi collegare il video all’articolo dopo la pubblicazione. Altrimenti usa il link del profilo. Nessuna seconda pubblicazione automatica.",article].join("\n");
+    const keys=[[{text:"🎵 APRI PROFILO TIKTOK",url:"https://www.tiktok.com/@fuoconero78"}],[{text:"🔗 APRI ARTICOLO",url:article}]];
+    if(article.length<=256)keys.push([{text:"📋 COPIA LINK ARTICOLO",copy_text:{text:article}}]);
+    let sent=await telegramNotify(msg,keys);
+    if(!sent&&keys.length===3)await telegramNotify(msg,keys.slice(0,2));
+   }
   }catch(e){console.warn("BUFFER TikTok failed; other destinations continue",item.render_job_id,e.message);}
  }
  if(wantsReel)await prepareAndConfirmScheduled({...item,...item.reel,id:attemptId,targets:item.reel?.targets||["ig_reel","fb_reel","youtube_short"]},reelId,"reel",reelStorageId);
