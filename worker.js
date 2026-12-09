@@ -14,7 +14,7 @@ function previewUrl(output,kind){
  for(const x of roots){const url=x?.preview_url;if(typeof url==="string"&&/^https:\/\/drive\.usercontent\.google\.com\//.test(url))return url;}
  return null;
 }
-async function telegramReady(job,output){
+async function telegramReady(job,output,options={}){
  const token=process.env.FNS_TELEGRAM_BOT_TOKEN;if(!token)return;
  try{
   let chatId=process.env.FNS_TELEGRAM_CHAT_ID||(await options.getTelegramChatId?.());
@@ -234,7 +234,7 @@ export function worker(wp,options={}){
     if(ready.status>=200&&ready.status<300)readyOutput=ready.data;
     else console.warn('RENDER ready output unavailable',job.render_job_id,ready.status);
    }catch(e){console.warn('RENDER ready output lookup failed',job.render_job_id,e.message);}
-   await telegramReady(job,readyOutput);
+   await telegramReady(job,readyOutput,options);
    if(options.afterRender)await options.afterRender(job,readyOutput);
   }catch(e){
    console.error('RENDER failed',job?.render_job_id||'claim',e.message.replace(/https?:\/\/\S+/g,'[url]'));
