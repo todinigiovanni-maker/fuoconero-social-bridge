@@ -608,8 +608,7 @@ async function sendEditorialReview(rec){
  console.log("POETRY_REVIEW delivered",rec.post_id,rec.id);
  return true;
 }
-async function importEditorialReview(){
- const raw=process.env.FNS_POETRY_REVIEW_REQUEST;
+async function importEditorialReview(raw=process.env.FNS_POETRY_REVIEW_REQUEST){
  if(!editorialReviewRequired()||!raw)return;
  if(!process.env.FNS_TELEGRAM_CHAT_ID)throw new Error("Editorial review owner chat not configured");
  const proposal=parseReviewRequest(raw);
@@ -625,7 +624,31 @@ async function importEditorialReview(){
  const saved=await reviewWrite(redisState(),{type:"submit",proposal:{...proposal,title:String(post.title).slice(0,200),link:post.link},now:Date.now()});
  console.log("POETRY_REVIEW import",proposal.post_id,proposal.id,saved.result);
  if(saved.result==="submitted"&&!await sendEditorialReview(saved.state.records[proposal.id]))console.warn("POETRY_REVIEW delivery unconfirmed",proposal.post_id,proposal.id);
+ return saved.result;
 }
+let editorialInboxBusy=false,editorialInboxReady=false,editorialInboxHandled="";
+async function editorialInboxTick(){
+ const key=process.env.FNS_POETRY_INBOX_KEY;
+ if(!editorialReviewRequired()||!key||editorialInboxBusy)return;
+ editorialInboxBusy=true;
+ try{
+  if(!/^[a-f0-9]{64}$/.test(key))throw new Error("invalid inbox configuration");
+  const response=await fetch(BASE+"/wp-json/fns-poetry-inbox/v1/read",{
+   method:"POST",headers:{"X-FNS-Poetry-Inbox-Key":key,"Content-Type":"application/json","Cache-Control":"no-store"},
+   body:"{}",redirect:"error",signal:AbortSignal.timeout(20000)
+  });
+  if(!response.ok)throw new Error("inbox HTTP "+response.status);
+  const {payload}=await response.json();
+  if(typeof payload!=="string"||payload.length>60000||!(payload==="EMPTY"||/^[A-Za-z0-9+/]+={0,2}$/.test(payload)))throw new Error("invalid inbox response");
+  if(!editorialInboxReady){console.log("POETRY_REVIEW inbox ready");editorialInboxReady=true;}
+  if(payload==="EMPTY"||payload===editorialInboxHandled)return;
+  const raw=Buffer.from(payload,"base64").toString("utf8");
+  const result=await importEditorialReview(raw);
+  if(result!=="busy")editorialInboxHandled=payload;
+ }catch(e){console.warn("POETRY_REVIEW inbox failed",/^inbox HTTP [0-9]{3}$/.test(e.message)?e.message:"validation or transport error");}
+ finally{editorialInboxBusy=false;}
+}
+setInterval(()=>void editorialInboxTick(),60*1000).unref();
 async function editorialReviewMessage(chat,text){
  const state=await reviewRead(redisState()),rec=state.records[state.active];
  if(/^\/revisioni(?:@\w+)?$/i.test(text)){
@@ -3388,7 +3411,8 @@ server.listen(PORT,()=>{
    console.log("PRESS correction preview queued",job);
   }catch(e){console.warn("PRESS correction preview failed",e.message);}
  },30000);
- importEditorialReview().catch(()=>console.warn("POETRY_REVIEW import failed; no automatic retry or publication"));
+ if(process.env.FNS_POETRY_INBOX_KEY)void editorialInboxTick();
+ else importEditorialReview().catch(()=>console.warn("POETRY_REVIEW import failed; no automatic retry or publication"));
  setTimeout(()=>void editorialDiscoveryTick(),60000);
 });
 
