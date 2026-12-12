@@ -620,7 +620,7 @@ async function importEditorialReview(raw=process.env.FNS_POETRY_REVIEW_REQUEST){
  const post=await publishedPostById(proposal.post_id);
  if(!post||!Array.isArray(post.categories)||!post.categories.includes(14831))throw new Error("Editorial review requires published poem");
  const original=await publishedPoemText(proposal.post_id,{strict:true});
- if(!original||poemDigest(original)!==proposal.original_hash)throw new Error("Editorial review original text mismatch or ambiguous poem");
+ if(!original||poemDigest(original)!==proposal.original_hash){console.warn("POETRY_REVIEW validation mismatch",proposal.post_id,original?poemDigest(original):"missing",proposal.original_hash);throw new Error("Editorial review original text mismatch or ambiguous poem");}
  const saved=await reviewWrite(redisState(),{type:"submit",proposal:{...proposal,title:String(post.title).slice(0,200),link:post.link},now:Date.now()});
  console.log("POETRY_REVIEW import",proposal.post_id,proposal.id,saved.result);
  if(saved.result==="submitted"&&!await sendEditorialReview(saved.state.records[proposal.id]))console.warn("POETRY_REVIEW delivery unconfirmed",proposal.post_id,proposal.id);
@@ -645,7 +645,11 @@ async function editorialInboxTick(){
   const raw=Buffer.from(payload,"base64").toString("utf8");
   const result=await importEditorialReview(raw);
   if(result!=="busy")editorialInboxHandled=payload;
- }catch(e){console.warn("POETRY_REVIEW inbox failed",/^inbox HTTP [0-9]{3}$/.test(e.message)?e.message:"validation or transport error");}
+ }catch(e){
+ const message=String(e?.message||"");
+ const safe=["invalid inbox configuration","invalid inbox response","Editorial review owner chat not configured","Invalid review identifier","Missing poem text","Invalid poem length","Editorial review requires published poem","Editorial review original text mismatch or ambiguous poem","Redis required for editorial review","Editorial review state contention"];
+ console.warn("POETRY_REVIEW inbox failed",safe.includes(message)||/^inbox HTTP [0-9]{3}$/.test(message)?message:message.startsWith("WordPress poem content HTTP ")?message:"validation or transport error",String(e?.name||"Error").slice(0,40));
+}
  finally{editorialInboxBusy=false;}
 }
 setInterval(()=>void editorialInboxTick(),60*1000).unref();
