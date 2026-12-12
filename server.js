@@ -600,10 +600,10 @@ async function archivePublishedPage(page=1){
  return (Array.isArray(a)?a:[]).map(p=>({...p,title:decodeHtml(p?.title?.rendered||p?.title||""),excerpt:decodeHtml(p?.excerpt?.rendered||p?.excerpt||"")}));
 }
 
-async function recentPublishedPoems(page=1){
+async function recentPublishedPoems(page=1,order="desc"){
  const u=new URL(BASE+"/wp-json/wp/v2/posts");
  u.searchParams.set("status","publish");u.searchParams.set("categories","14831");
- u.searchParams.set("per_page","50");u.searchParams.set("page",String(Math.max(1,Number(page)||1)));u.searchParams.set("orderby","date");u.searchParams.set("order","desc");
+ u.searchParams.set("per_page","50");u.searchParams.set("page",String(Math.max(1,Number(page)||1)));u.searchParams.set("orderby","date");u.searchParams.set("order",order==="asc"?"asc":"desc");
  u.searchParams.set("_fields","id,date,date_gmt,link,title,excerpt,categories");
  const r=await fetch(u,{headers:{"user-agent":"FuoconeroSocialBridge/0.4.29"},signal:AbortSignal.timeout(30000)});
  if(r.status===400)return [];
@@ -1289,7 +1289,7 @@ async function editorialDiscoveryTick(){
   const pipeline=state.poetry_pipeline||{};
   const rendered=new Set((state.poetry_rendered||[]).map(String));
   const reviewed=new Set(Object.values(review.records).filter(x=>x.status==="applied").map(x=>String(x.post_id)));
-  const batch=await recentPublishedPoems(editorialPage);
+  const batch=await recentPublishedPoems(editorialPage,"asc");
   if(!batch.length){editorialPage=1;editorialOffset=0;return;}
   let checked=0;
   while(editorialOffset<batch.length&&checked<5){
