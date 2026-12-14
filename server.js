@@ -678,7 +678,8 @@ async function editorialReviewCallback(token,q,chat,data){
  if(rec.status==="changes_requested"){
   return telegramSend(chat,"✏️ "+rec.title+"\nScrivi /modifiche "+rec.id+" seguito dalle indicazioni, anche su più righe. Non verrà generato audio né modificato il blog.");
  }
- return telegramSend(chat,(rec.status==="approved"?"✅ Testo approvato: ":"📜 Mantieni originale: ")+rec.title+"\nLa scelta è salvata. L’aggiornamento del blog e la recitazione restano fasi separate.");
+ void advanceApprovedPoetry().catch(()=>{});
+ return telegramSend(chat,(rec.status==="approved"?"✅ Testo approvato: ":"📜 Mantieni originale: ")+rec.title+"\nLa scelta è salvata. Verifico il blog e la coda Suno. Ti avviso quando parte la recitazione.");
 }
 
 async function telegramConfigureCommands(){
@@ -1343,7 +1344,7 @@ async function pendingPoetryQueue(){
 }
 async function showPendingPoetry(chatId){
  const entries=await pendingPoetryQueue();
- if(!entries.length){await telegramSend(chatId,"Coda poesie libera. Puoi avviare /suno_test 5384.");return;}
+ if(!entries.length){await telegramSend(chatId,"Coda audio libera. /revisioni mostra lo stato del testo.");return;}
  for(const [id,rec] of entries.slice(0,10)){
   const title=String(rec.title||("Post "+id)).slice(0,200);
   const label={running:"generazione in corso",generated:"attende scelta audio",approved:"audio approvato, attende Reel",approving:"salvataggio audio in corso",render_queued:"Reel accodato",official_starting:"avvio generazione",official_uncertain:"richiede verifica"}[rec.status];
@@ -1386,7 +1387,56 @@ async function startOfficialPoetry(state,post,poem){
   }
 
 }
-async function testOfficialPoetry(postId){
+
+// Advance only confirmed editorial decisions; never resubmit a metered request.
+let approvalBusy=false;
+async function advanceApprovedPoetry(){
+ if(approvalBusy||!editorialReviewRequired())return;
+ approvalBusy=true;
+ let rec;
+ try{
+  const redis=redisState();
+  const review=await reviewRead(redis);
+  rec=review.records[review.active];
+  if(rec&&["approved","kept"].includes(rec.status)){
+   let poem=await publishedPoemText(rec.post_id,{strict:true});
+   const hash=rec.status==="approved"?rec.proposed_hash:rec.original_hash;
+   if(!poem)throw Error("source");
+   if(poemDigest(poem)!==hash){
+    if(rec.status!=="approved"||poemDigest(poem)!==rec.original_hash)throw Error("changed");
+    const result=await wp("POST","/poetry-review/confirm",{id:rec.id,post_id:rec.post_id,original_hash:rec.original_hash,hash});
+    if(result.status!==200||!result.data?.revision)throw Error("backup");
+    poem=await publishedPoemText(rec.post_id,{strict:true});
+    if(!poem||poemDigest(poem)!==hash)throw Error("verify");
+   }
+   const done=await reviewWrite(redis,{type:"applied",id:rec.id,hash,now:Date.now()});
+   if(done.result==="applied")console.log("POETRY_REVIEW applied",rec.post_id,rec.id);
+  }
+  const fresh=await reviewRead(redis);
+  const state=await autoState(), pipeline=state.poetry_pipeline||{};
+  const jobs=Object.values(fresh.records).filter(x=>x.status==="applied"&&(x.id==="dec140000015a846df0c"||x.decided_at>=Date.UTC(2026,11,14,15,18))&&
+   ![10770,1943,2293].includes(x.post_id)&&!pipeline[x.post_id]&&!AUTO_POETRY_MANUAL_DONE.has(x.post_id)&&
+   !(state.poetry_rendered||[]).map(Number).includes(x.post_id)).sort((a,b)=>a.decided_at-b.decided_at);
+  rec=jobs[0];
+  if(!rec||autoReelBusy||autoPoetryPollBusy||Object.values(pipeline).some(x=>pendingPoetryStatuses.has(x?.status)))return;
+  // Owner-confirmed requests use the same Suno OAuth path as the private command. Leave unattended scans unchanged.
+  if(process.env.FNS_SUNO_OAUTH_PILOT!=="1"||!process.env.FNS_TELEGRAM_CHAT_ID)throw Error("configuration");
+  const now=Date.now(), fmt=new Intl.DateTimeFormat("en-GB",{timeZone:"Europe/Rome",hour:"2-digit",hourCycle:"h23"});
+  if(Number(fmt.format(now))<8||now-Number(state.poetry_last_proposal_at||0)<7200000)return;
+  const day=new Intl.DateTimeFormat("en-GB",{timeZone:"Europe/Rome"});
+  if(Object.values(pipeline).filter(x=>x?.created_at&&day.format(x.created_at)===day.format(now)).length>=6)return;
+  if(await redis.get("fuoconero:suno:poetry:reservation:v1:"+rec.post_id))throw Error("reserved");
+  await testOfficialPoetry(rec.post_id,rec.applied_hash);
+  console.log("POETRY_REVIEW audio",rec.post_id,rec.id,(await autoState()).poetry_pipeline?.[rec.post_id]?.status||"reserved");
+ }catch(e){
+  const reason=/not connected/i.test(e.message)?"Suno non collegato":/profile mismatch|plan missing/i.test(e.message)?"profilo Suno":/cronologia|Audio già/.test(e.message)?"audio o storico già presente":["reserved","source","changed","backup","verify","configuration"].includes(e.message)?e.message:"preflight";
+  console.warn("POETRY_REVIEW blocked",rec?.post_id,reason);
+  if(rec&&await redisState().set("fuoconero:review:warn:"+rec.id+":"+reason,"1","EX",86400,"NX").catch(()=>false))
+   await telegramNotify("Verifica richiesta per "+rec.title+" ("+reason+"). Nessun reinvio automatico di richieste Suno incerte.");
+ }finally{approvalBusy=false;}
+}
+setInterval(()=>void advanceApprovedPoetry().catch(()=>{}),60000).unref();
+async function testOfficialPoetry(postId,expectedHash=null){
  if(autoReelBusy||autoPoetryPollBusy)throw new Error("Coda occupata: nessuna generazione avviata");
  autoReelBusy=true;
  try{
@@ -1399,6 +1449,7 @@ async function testOfficialPoetry(postId){
   if(audio.status!=="missing"||audio.audio_url||audio.drive_file_id)throw new Error("Audio già presente o stato non certo");
   const poem=await publishedPoemText(postId,{strict:true});
   if(!poem||poem.length<20||poem.length>4800)throw new Error("Testo non adatto o contiene media");
+  if(expectedHash&&poemDigest(poem)!==expectedHash)throw Error("changed");
   await officialPoetryClient().mcpCheck(false,{mode:"poetry",verifyProfile:true});
   state.poetry_pipeline=pipeline;state.poetry_last_proposal_at=Date.now();
   await startOfficialPoetry(state,post,poem);
