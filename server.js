@@ -2323,26 +2323,50 @@ async function telegramApprovalTick(){
      const rec=pipeline[String(postId)];
      if(!rec||!Array.isArray(rec.songs)||!rec.songs[choice-1]?.audio_url)throw new Error("versione audio non disponibile");
      const selected=rec.songs[choice-1];
-     let sourceUrl=selected.audio_url;
+     if(creditConsent){
+      await telegramAnswerCallback(token,q.id,"Download disattivato. Scegli VERSIONE 1 o 2 per il player.");
+      continue;
+     }
      if(rec.provider==="official"){
-      const owner=String(process.env.FNS_TELEGRAM_CHAT_ID||"");
-      if(!owner||String(q.from?.id||"")!==owner||rec.status!=="generated")throw new Error("Scelta non disponibile");
-      if(creditConsent&&rec.download_credit_pending!==choice)throw new Error("Conferma download non valida");
-      // Consume the one-use consent before making a potentially metered call.
-      if(creditConsent){delete rec.download_credit_pending;await saveAutoState(state);}
-      const dl=await officialPoetryClient().downloadPoetry(selected.id,creditConsent);
-      if(dl.status==="requires_credit"){
-       rec.download_credit_pending=choice;await saveAutoState(state);
+      if(!editorialOwner(chat,q.from?.id,q.message?.chat?.type)||rec.status!=="generated")throw Error("Scelta non disponibile");
+      const clip=String(selected.id||"").toLowerCase();
+      if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(clip))throw Error("ID Suno non valido");
+      await telegramAnswerCallback(token,q.id,"Salvo il player Suno senza scaricare audio.");
+      try{
+       const post=await publishedPostById(postId);
+       if(!post||!post.categories.includes(14831))throw Error("post");
+       const poem=await publishedPoemText(postId);
+       if(!poem||!reviewGate(await reviewRead(redisState()),postId,poem).allow)throw Error("review");
+       const text_hash=crypto.createHash("sha256").update(poem.replace(/\s+/gu," ").trim()).digest("hex");
+       const saved=await wp("POST","/poetry-player/confirm",{post_id:postId,clip,text_hash});
+       if(saved.status!==200||saved.data?.clip!==clip||saved.data?.post_id!==postId)throw Error("player");
+       delete rec.download_credit_pending;
+       Object.assign(rec,{selected_index:choice,selected_audio_id:clip,selected_duration:selected.duration||null,
+        selected_at:Date.now(),player_url:saved.data.url,status:"generated"});
+       await saveAutoState(state);
+       console.log("POETRY_PLAYER saved",postId,choice);
+       const {scenes,publication}=await checkedAutoPackage(post,"poesie");
+       const created=await wp("POST","/reel-maker/render-jobs",{
+        request_id:"fuoconero-auto-poetry-v3-post-"+postId+"-reel-story",post_id:postId,category:"poesie",
+        outputs:{reel:{preset:"poesia",scene_texts:scenes.reel},story:{preset:"story",scene_texts:scenes.story}},
+        publication,publication_authorized:false
+       });
+       if(!(created.status>=200&&created.status<300)&&!isExistingRender(created))throw Error("render");
+       rec.status="rendered";rec.updated_at=Date.now();rec.render_job_id=created.data?.render_job_id||null;
+       state.poetry_rendered=[...new Set([...(state.poetry_rendered||[]).map(String),String(postId)])].slice(-1000);
+       rememberPoetryHistory(state,postId,post.title,"rendered",{render_job_id:rec.render_job_id,selected_audio_id:clip});
+       await saveAutoState(state);
+       telegramHandled.add(data);
+       await telegramNotify("✅ "+post.title+" · Versione "+choice+"\nPlayer Suno inserito senza download.\n"+post.link+"\nReel e Story in coda con la sigla Non sono un poeta.");
+       void pump();
+      }catch(e){
        telegramHandled.delete(data);
-       await telegramAnswerCallback(token,q.id,"Serve un credito download.");
-       await telegramSend(chat,"Suno richiede un credito download per la versione "+choice+" di "+rec.title+". Vuoi spenderlo?",[[{text:"Conferma 1 credito download",callback_data:"poetrydl:"+postId+":"+choice}]]);
-       return;
+       console.warn("POETRY_PLAYER check",postId,choice);
+       await telegramSend(chat,rec.player_url?"Player già salvato. Verifica video in sospeso. Riprova la stessa versione.":"Non ho potuto confermare il player. Nessun download. Riprova la stessa versione con /suno_queue.");
       }
-      if(dl.status==="processing"){
-       telegramHandled.delete(data);await telegramAnswerCallback(token,q.id,"Download in preparazione. Riprova VERSIONE "+choice+".");return;
-      }
-      sourceUrl=dl.url;delete rec.download_credit_pending;
-     }else if(creditConsent)throw new Error("Conferma non valida");
+      continue;
+     }
+     const sourceUrl=selected.audio_url;
      rec.selected_index=choice;
      rec.selected_audio_url=selected.audio_url;
      rec.selected_audio_id=selected.id||null;
