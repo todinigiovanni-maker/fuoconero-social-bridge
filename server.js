@@ -791,7 +791,9 @@ function poemTextFromHtml(html=""){
 async function publishedPoemText(postId,{strict=false}={}){
  const u=new URL(BASE+"/wp-json/wp/v2/posts/"+encodeURIComponent(postId));
  u.searchParams.set("context","view");u.searchParams.set("_fields","id,status,content");
- const r=await fetch(u,{headers:{"user-agent":"FuoconeroSocialBridge/0.4.25"},signal:AbortSignal.timeout(30000)});
+ // Editorial/audio gates must see the current public version, not a cached pre-approval response.
+ if(strict)u.searchParams.set("_fns_review_fresh",crypto.randomUUID());
+ const r=await fetch(u,{headers:{"user-agent":"FuoconeroSocialBridge/0.4.25",...(strict?{"cache-control":"no-cache, no-store, max-age=0","pragma":"no-cache"}:{})},...(strict?{cache:"no-store"}:{}),signal:AbortSignal.timeout(30000)});
  if(!r.ok)throw new Error("WordPress poem content HTTP "+r.status);
  const p=await r.json();
  const html=p?.content?.rendered||p?.content||"";
