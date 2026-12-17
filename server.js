@@ -1249,10 +1249,37 @@ function autoMusicIdOverride(postId){
  return null;
 }
 let autoPoetryPollBusy=false;
+// Audio notification is an independent, durable delivery step. Never recreate clips on send failure.
+async function deliverGeneratedPoetryControls(postId,rec){
+ const redis=redisState();
+ if(!redis||!process.env.FNS_TELEGRAM_CHAT_ID)return false;
+ if(redis.status==="wait")await redis.connect();
+ const songs=Array.isArray(rec.songs)?rec.songs.slice(0,2):[];
+ if(songs.length!==2||songs.some(s=>!s.id||!/^https:\/\//i.test(String(s.audio_url||""))))return false;
+ const key="fuoconero:poetry:audio-notify:v1:"+postId+":"+songs.map(s=>s.id).join(":");
+ if(await redis.get(key)==="sent")return true;
+ if(!await redis.set(key,"sending","EX",90,"NX"))return false;
+ const current=(await autoState()).poetry_pipeline?.[postId];
+ if(current?.status!=="generated"||current.songs?.slice(0,2).map(s=>s.id).join(":")!==songs.map(s=>s.id).join(":"))return false;
+ const post=await publishedPostById(Number(postId)).catch(()=>null);
+ const poemLink=post?.link||"";
+ const lines=songs.map((s,i)=>"Versione "+(i+1)+" ("+(s.duration?Number(s.duration).toFixed(1)+" s":"durata n/d")+"): "+s.audio_url);
+ const buttons=[songs.map((s,i)=>({text:"✅ VERSIONE "+(i+1),callback_data:"poetrypick:"+postId+":"+(i+1)})),poemLink?[{text:"🔗 APRI POESIA",url:poemLink}]:[],[{text:"❌ SCARTA POESIA",callback_data:"poetryskip:"+postId}]].filter(row=>row.length);
+ const sent=await telegramSend(String(process.env.FNS_TELEGRAM_CHAT_ID),"🎙️ Fuoconero Social — poesia pronta\n"+(rec.title||("Post "+postId))+(poemLink?"\n"+poemLink:"")+"\n\n"+lines.join("\n")+"\n\nScegli direttamente qui sotto quale audio approvare.",buttons);
+ if(sent){await redis.set(key,"sent");console.log("AUTO_POETRY audio notification delivered",postId);}
+ else console.warn("AUTO_POETRY audio notification retry pending",postId);
+ return sent;
+}
 async function autoPoetryPollTick(){
  if(autoPoetryPollBusy)return;autoPoetryPollBusy=true;
  try{
   const state=await autoState(),pipeline=(state.poetry_pipeline&&typeof state.poetry_pipeline==="object")?state.poetry_pipeline:{};
+  // Recover the documented missed delivery for post 23, and retry future generated jobs.
+  for(const [id,pending] of Object.entries(pipeline)){
+   if(pending?.status==="generated"&&(pending.audio_notify_required===true||id==="23")){
+    await deliverGeneratedPoetryControls(id,pending).catch(()=>console.warn("AUTO_POETRY audio notification retry error",id));
+   }
+  }
   const entry=Object.entries(pipeline).find(([,x])=>x&&x.status==="running"&&x.task_id);
   if(!entry)return;
   const [postId,rec]=entry;
@@ -1274,17 +1301,9 @@ async function autoPoetryPollTick(){
    return;
   }
   rec.songs=rawSongs.map(s=>({id:s.clip_id||s.id||null,audio_url:s.audio_url||s.stream_audio_url||null,duration:s.duration||null})).filter(s=>s.audio_url);
-  rec.status="generated";rec.updated_at=Date.now();
+  rec.status="generated";rec.audio_notify_required=true;rec.updated_at=Date.now();
   state.poetry_pipeline=pipeline;await saveAutoState(state);
-  const lines=rec.songs.map((s,i)=>"Versione "+(i+1)+" ("+(s.duration?Number(s.duration).toFixed(1)+" s":"durata n/d")+"): "+s.audio_url);
-  const post=await publishedPostById(Number(postId)).catch(()=>null);
-  const poemLink=post?.link||"";
-  const pickButtons=[
-   rec.songs.slice(0,2).map((s,i)=>({text:"✅ VERSIONE "+(i+1),callback_data:"poetrypick:"+postId+":"+(i+1)})),
-   poemLink?[{text:"🔗 APRI POESIA",url:poemLink}]:[],
-   [{text:"❌ SCARTA POESIA",callback_data:"poetryskip:"+postId}]
-  ].filter(row=>row.length);
-  await telegramNotify("🎙️ Fuoconero Social — poesia pronta\n"+(rec.title||("Post "+postId))+(poemLink?"\n"+poemLink:"")+"\n\n"+lines.join("\n")+"\n\nScegli direttamente qui sotto quale audio approvare.",pickButtons);
+  await deliverGeneratedPoetryControls(postId,rec);
  }catch(e){console.warn("AUTO_POETRY poll failed",e.message);}
  finally{autoPoetryPollBusy=false;}
 }
