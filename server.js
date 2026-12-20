@@ -965,7 +965,7 @@ async function spellcheckItalianText(text){
   return original;
  }
 }
-async function checkedAutoPackage(post,category){
+async function checkedAutoPackage(post,category,preparedPoem=null){
  // Editorial override for the approved quote from article 10796 only.
  if(Number(post.id)===10796){
   const first="Un essere davvero superiore…";
@@ -974,7 +974,7 @@ async function checkedAutoPackage(post,category){
   return {scenes:{reel:[title,first,second,"Non smettere di farti domande.\nfuoconero.com"],story:[title,first+"\n"+second,"Leggi su fuoconero.com"]},publication:autoPublicationMeta(post,category)};
  }
  if(category==="poesie"){
-  const poem=await publishedPoemText(post.id);
+  const poem=preparedPoem??await publishedPoemText(post.id);
   if(!poem)throw new Error("Testo poesia non disponibile");
   const title=cleanAutoTitle(post.title);
   const titleKey=poetryTitleKey(title);
@@ -1775,6 +1775,98 @@ async function autoPoetryBranch(state){
  await telegramNotify("🖋️ Fuoconero Social\nPoesia trovata automaticamente:\n"+post.title+"\n"+(post.link||"")+"\n\n🎙️ Sto preparando 2 recitazioni. Nessun Reel verrà creato prima della tua scelta.");
 }
 
+// A newly published poem with its chosen Suno player is already editorially
+// complete. Route only the video preview through the shared signature path;
+// do not create or download any audio, and do not touch the historical review.
+const publishedPoetryVideoBusy=new Set();
+function publishedSunoPoemFromHtml(html){
+ const raw=String(html||"");
+ const player=raw.match(/<div\b[^>]*class=(["'])[^"']*\bfuoconero-poem-audio\b[^"']*\1[^>]*>([\s\S]*?)<\/div>/i);
+ const marked=poetryHtmlFromPost(raw);
+ // Require the standard dedicated player (or a separately marked poem)
+ // and an actual Suno embed, not merely a hyperlink or mention of Suno.
+ if(!player&&marked===raw)return null;
+ const embed=(player?.[2]||raw).match(/<iframe\b[^>]*\bsrc\s*=\s*(["'])https:\/\/suno\.com\/embed\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\?[^"']*)?\1/i);
+ if(!embed)return null;
+ const poemHtml=marked!==raw?marked:raw.replace(player[0],"");
+ const poem=poemTextFromHtml(poemHtml.replace(/<p\b[^>]*>\s*<em>\s*Giovanni Todini\s*·[\s\S]*?<\/em>\s*<\/p>/gi,""));
+ const lines=poem.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+ if(lines.length<4||poem.length<20||poem.length>4800)return null;
+ return {poem,clip:embed[2].toLowerCase()};
+}
+async function publishedSunoPoem(postId){
+ const u=new URL(BASE+"/wp-json/wp/v2/posts/"+encodeURIComponent(postId));
+ u.searchParams.set("context","view");u.searchParams.set("_fields","id,status,content");
+ u.searchParams.set("_fns_video_fresh",crypto.randomUUID());
+ const r=await fetch(u,{headers:{"user-agent":"FuoconeroSocialBridge/manual-poetry-video-v1","cache-control":"no-cache, no-store, max-age=0"},cache:"no-store",signal:AbortSignal.timeout(30000)});
+ if(!r.ok)throw Error("WordPress manual poetry lookup HTTP "+r.status);
+ const p=await r.json();
+ if(Number(p?.id)!==Number(postId)||p?.status!=="publish")return null;
+ return publishedSunoPoemFromHtml(p?.content?.rendered||p?.content||"");
+}
+function publishedPoetryVideoHandled(state,id){
+ const record=state?.poetry_pipeline?.[id];
+ const history=state?.poetry_history?.[id];
+ // Match by post ID, not title: a newly written poem may share a title
+ // with an unrelated older poem.
+ return AUTO_POETRY_MANUAL_DONE.has(Number(id))||
+  (state?.poetry_rendered||[]).map(String).includes(id)||
+  ["rendered","published","manual_done"].includes(String(record?.status||""))||
+  ["rendered","published","manual_done"].includes(String(history?.status||""))||
+  (state?.approval_queue||[]).some(x=>String(x?.post_id)===id)||
+  Object.entries(state?.telegram_archive_history||{}).some(([key,value])=>key.split(":")[0]===id&&(!!value?.render_job_id||value?.status==="requested"));
+}
+async function queuePublishedPoetryPreview(state,post,age){
+ const id=String(post.id);
+ // A 48-hour window catches a fresh post and retries, not the historical archive.
+ if(age<0||age>48*60*60*1000||publishedPoetryVideoBusy.has(id))return false;
+ publishedPoetryVideoBusy.add(id);
+ try{
+  const fresh=await autoState();
+  if(publishedPoetryVideoHandled(state,id)||publishedPoetryVideoHandled(fresh,id)){
+   // Preserve the fresh same-post duplicate evidence when an archive action
+   // just completed after this automatic scan loaded its state.
+   state.poetry_rendered=[...new Set([...(state.poetry_rendered||[]).map(String),...(fresh.poetry_rendered||[]).map(String)])].slice(-1000);
+   state.telegram_archive_history={...(state.telegram_archive_history||{}),...(fresh.telegram_archive_history||{})};
+   state.poetry_history={...(state.poetry_history||{}),...(fresh.poetry_history||{})};
+   return true;
+  }
+  const pipeline=state.poetry_pipeline?.[id]||fresh.poetry_pipeline?.[id];
+  // The other flow owns recordings which are still awaiting a Telegram decision.
+  if(pipeline&&pendingPoetryStatuses.has(String(pipeline.status||"")))return false;
+  const published=await publishedSunoPoem(post.id);
+  if(!published||!poetryRenderAudio(post.id,"poesie"))return false;
+  const {scenes,publication}=await checkedAutoPackage(post,"poesie",published.poem);
+  const created=await wp("POST","/reel-maker/render-jobs",{
+   request_id:"fuoconero-auto-poetry-v3-post-"+id+"-reel-story",post_id:Number(post.id),category:"poesie",
+   outputs:{reel:{preset:"poesia",scene_texts:scenes.reel},story:{preset:"story",scene_texts:scenes.story}},
+   publication,publication_authorized:false
+  });
+  const successful=created.status>=200&&created.status<300;
+  if(successful&&String(created?.data?.status||"").toLowerCase()==="failed"){
+   console.warn("AUTO_POETRY published player video existing job failed",id);return false;
+  }
+  if(!successful&&!isExistingRender(created)){
+   console.warn("AUTO_POETRY published player video not queued",id,created.status);return false;
+  }
+  state.poetry_rendered=[...new Set([...(state.poetry_rendered||[]).map(String),id])].slice(-1000);
+  state.poetry_history={...(state.poetry_history||{}),[id]:{...(state.poetry_history?.[id]||{}),
+   post_id:Number(post.id),title:post.title,title_key:poetryTitleKey(post.title),status:"rendered",updated_at:Date.now(),
+   source:"published_suno_player",selected_audio_id:published.clip,render_job_id:created?.data?.render_job_id||null}};
+  // Persist the post-specific evidence before notifications; the deterministic
+  // request ID also makes retry after an interrupted save safe.
+  await saveAutoState(state);
+  console.log("AUTO_POETRY published player video queued",id,created.status,created?.data?.render_job_id||"");
+  const createdAt=Number(created?.data?.created_at)||0;
+  if(successful&&(!createdAt||Date.now()-createdAt*1000<=120000)){
+   await telegramNotify("🖋️ Fuoconero Social\nNuova poesia con recitazione già pubblicata:\n"+post.title+"\n\n⚙️ Reel + Story accodati con la sigla Non sono un poeta. Nessuna pubblicazione social senza approvazione.");
+  }
+  void pump();
+  return true;
+ }catch(e){console.warn("AUTO_POETRY published player video check failed",id,e.message);return false;}
+ finally{publishedPoetryVideoBusy.delete(id);}
+}
+
 async function autoReelTick(){
  if(autoReelBusy)return;autoReelBusy=true;
  try{
@@ -1816,7 +1908,11 @@ async function autoReelTick(){
    if(firstRun&&age>120*60*1000){console.log("AUTO_REEL skip first-run age",post.id,Math.round(age/60000),post.title);seen.add(String(post.id));continue;}
    const cats=(post.categories||[]).map(String),category=cats.map(x=>AUTO_REEL_CATEGORY_IDS[x]).find(Boolean);
    if(!category){console.log("AUTO_REEL skip category",post.id,cats,post.title);seen.add(String(post.id));continue;}
-   if(category==="poesie"){console.log("AUTO_REEL poetry delegated",post.id,post.title);continue;}
+   if(category==="poesie"){
+    if(await queuePublishedPoetryPreview(state,post,age))seen.add(String(post.id));
+    else console.log("AUTO_REEL poetry delegated",post.id,post.title);
+    continue;
+   }
    console.log("AUTO_REEL eligible",post.id,category,Math.round(age/60000),post.title);
    const {scenes,publication}=await checkedAutoPackage(post,category);
    const songTitle=category==="canzoni"?cleanAutoTitle(post.title):null;
@@ -1989,6 +2085,12 @@ function rememberGenericArchiveJob(state,id){
 async function telegramArchiveRender(post,mode,chatId,selectedCategory=null){
  const inferredCategory=publicationCategory(post);
  const category=selectedCategory|| (inferredCategory==="sala-stampa"?"dossier":inferredCategory);
+ const videoLockId=category==="poesie"?String(post.id):null;
+ if(videoLockId&&publishedPoetryVideoBusy.has(videoLockId)){
+  await telegramSend(chatId,"⚙️ Questa poesia è già in preparazione. Attendi l’anteprima su Telegram.");return;
+ }
+ if(videoLockId)publishedPoetryVideoBusy.add(videoLockId);
+ try{
  const state=await autoState(),key=String(post.id)+":"+mode;
  if(Number(state.archive_pending_suggestion?.post_id)===Number(post.id))state.archive_pending_suggestion=null;
  const hist=(state.telegram_archive_history&&typeof state.telegram_archive_history==="object")?state.telegram_archive_history:{};
@@ -2042,6 +2144,7 @@ async function telegramArchiveRender(post,mode,chatId,selectedCategory=null){
  }finally{genericArchivePending.delete(String(post.id));}
  await telegramSend(chatId,"⚙️ Reel Maker archivio\n\n"+post.title+"\n\n"+(mode==="reel"?"Creo il Reel.":"Creo Reel + Story.")+" Ti mando l’anteprima su Telegram appena il render è pronto.");
  void pump();
+ }finally{if(videoLockId)publishedPoetryVideoBusy.delete(videoLockId);}
 }
 async function telegramCorrectionRender(postId,renderJobId,chatId,mode="normalize",sceneIndex=null,replacement="",requestId=null){
  const post=await publishedPostById(Number(postId)); if(!post)throw new Error("articolo non disponibile");
