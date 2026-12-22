@@ -1663,6 +1663,9 @@ async function autoPoetryBranch(state){
   for(const candidate of batch||[]){
    const candidateId=String(candidate.id);
    if(rendered.has(candidateId)||AUTO_POETRY_MANUAL_DONE.has(Number(candidate.id))||pipeline[candidateId])continue;
+   // A Suno player is already published. A pending video must not trigger
+   // another Suno request or turn into a false manual_done render.
+   if(state.poetry_history?.[candidateId]?.source==="published_suno_player")continue;
    if(officialPoetryEnabled()&&poetryTitleKey(candidate.title)==="l ultimo graffio")continue;
    const evidence=poetryHistoryEvidence(state,candidate);
    if(evidence){
@@ -1816,6 +1819,66 @@ function publishedPoetryVideoHandled(state,id){
   (state?.approval_queue||[]).some(x=>String(x?.post_id)===id)||
   Object.entries(state?.telegram_archive_history||{}).some(([key,value])=>key.split(":")[0]===id&&(!!value?.render_job_id||value?.status==="requested"));
 }
+// A duplicate/uncertain response is NOT a successful render without a job ID.
+// Reserve before contacting WordPress: if the request times out, do not replay
+// an uncertain upload or mark the poem as seen. The worker keeps the poetry sigla.
+const publishedPoetryRequestId=id=>"fuoconero-auto-poetry-v4-post-"+id+"-reel-story";
+async function confirmedPublishedPoetryJob(created,postId){
+ const jobId=String(created?.data?.render_job_id||"").trim();
+ if(!jobId||String(created?.data?.status||"").toLowerCase()==="failed")return "";
+ if(created?.data?.post_id!=null&&Number(created.data.post_id)!==Number(postId))return "";
+ if(created.status>=200&&created.status<300)return jobId;
+ if(!isExistingRender(created))return "";
+ const check=await wp("GET","/reel-maker/render-jobs/"+encodeURIComponent(jobId));
+ return check.status===200&&Number(check.data?.post_id)===Number(postId)&&
+  String(check.data?.status||"").toLowerCase()!=="failed"?jobId:"";
+}
+async function requestPublishedPoetryVideo(state,postId,scenes,publication){
+ const id=String(postId);
+ const holds=state.poetry_video_unconfirmed||(state.poetry_video_unconfirmed={});
+ if(holds[id])return {created:null,jobId:""};
+ const requestId=publishedPoetryRequestId(id);
+ holds[id]={request_id:requestId,status:"requesting",updated_at:Date.now()};
+ await saveAutoState(state);
+ let created,jobId="";
+ try{
+  created=await wp("POST","/reel-maker/render-jobs",{
+   request_id:requestId,post_id:Number(postId),category:"poesie",
+   music_id:process.env.FNS_AUTO_MUSIC_ID||"1Tf5mgp47tL7Gx1DB_yh0j39p06xIl62B",
+   outputs:{reel:{preset:"poesia",scene_texts:scenes.reel},story:{preset:"story",scene_texts:scenes.story}},
+   publication,publication_authorized:false
+  });
+  jobId=await confirmedPublishedPoetryJob(created,postId);
+ }catch(e){console.warn("AUTO_POETRY published video request uncertain",id,String(e?.name||"error"));}
+ if(jobId){
+  // The caller persists the confirmed job together with removal of this hold.
+  delete holds[id];
+  return {created,jobId};
+ }
+ const code=String(created?.data?.code||created?.data?.error||"").replace(/[^a-zA-Z0-9_-]/g,"").slice(0,100);
+ holds[id]={...holds[id],status:"unconfirmed",http_status:created?.status||null,error_code:code,updated_at:Date.now()};
+ await saveAutoState(state);
+ console.warn("AUTO_POETRY published video unconfirmed",id,created?.status||"no response",code);
+ await telegramNotify("⚠️ Fuoconero Social\nReel + Story della poesia "+id+" non confermati. Nessun doppione automatico; verifica della coda necessaria. Nessuna pubblicazione social.");
+ return {created,jobId:""};
+}
+// Recover only the two known false positives from the legacy v3 route.
+// Never remove a genuine job or an independent approval/archive record.
+function repairPublishedPoetryFalsePositives(state){
+ const repaired=[];
+ for(const id of ["11615","11619"]){
+  const h=state.poetry_history?.[id],p=state.poetry_pipeline?.[id];
+  if(h?.source!=="published_suno_player"||h.status!=="rendered"||h.render_job_id)continue;
+  if(p&&(p.render_job_id||["rendered","published","manual_done"].includes(String(p.status||""))))continue;
+  if((state.approval_queue||[]).some(x=>String(x?.post_id)===id))continue;
+  if(Object.entries(state.telegram_archive_history||{}).some(([key,x])=>key.split(":")[0]===id&&(x?.render_job_id||x?.status==="requested")))continue;
+  state.seen=(state.seen||[]).filter(x=>String(x)!==id);
+  state.poetry_rendered=(state.poetry_rendered||[]).filter(x=>String(x)!==id);
+  state.poetry_history[id]={...h,status:"existing_audio",video_recovery:"v4",updated_at:Date.now()};
+  repaired.push(id);
+ }
+ return repaired;
+}
 async function queuePublishedPoetryPreview(state,post,age){
  const id=String(post.id);
  // A 48-hour window catches a fresh post and retries, not the historical archive.
@@ -1836,27 +1899,29 @@ async function queuePublishedPoetryPreview(state,post,age){
   if(pipeline&&pendingPoetryStatuses.has(String(pipeline.status||"")))return false;
   const published=await publishedSunoPoem(post.id);
   if(!published||!poetryRenderAudio(post.id,"poesie"))return false;
+  // Existing published Suno audio is independent of the video job. Keep
+  // generation deduplicated even if video submission is unconfirmed.
+  state.poetry_history={...(state.poetry_history||{}),[id]:{...(state.poetry_history?.[id]||{}),
+   post_id:Number(post.id),title:post.title,title_key:poetryTitleKey(post.title),status:"existing_audio",
+   source:"published_suno_player",selected_audio_id:published.clip,updated_at:Date.now()}};
+  const hold=state.poetry_video_unconfirmed?.[id]||fresh.poetry_video_unconfirmed?.[id];
+  if(hold){
+   state.poetry_video_unconfirmed={...(state.poetry_video_unconfirmed||{}),[id]:hold};
+   console.log("AUTO_POETRY published video held for verification",id,hold.status);
+   return false;
+  }
   const {scenes,publication}=await checkedAutoPackage(post,"poesie",published.poem);
-  const created=await wp("POST","/reel-maker/render-jobs",{
-   request_id:"fuoconero-auto-poetry-v3-post-"+id+"-reel-story",post_id:Number(post.id),category:"poesie",
-   outputs:{reel:{preset:"poesia",scene_texts:scenes.reel},story:{preset:"story",scene_texts:scenes.story}},
-   publication,publication_authorized:false
-  });
+  const {created,jobId}=await requestPublishedPoetryVideo(state,id,scenes,publication);
+  if(!jobId)return false;
   const successful=created.status>=200&&created.status<300;
-  if(successful&&String(created?.data?.status||"").toLowerCase()==="failed"){
-   console.warn("AUTO_POETRY published player video existing job failed",id);return false;
-  }
-  if(!successful&&!isExistingRender(created)){
-   console.warn("AUTO_POETRY published player video not queued",id,created.status);return false;
-  }
   state.poetry_rendered=[...new Set([...(state.poetry_rendered||[]).map(String),id])].slice(-1000);
   state.poetry_history={...(state.poetry_history||{}),[id]:{...(state.poetry_history?.[id]||{}),
    post_id:Number(post.id),title:post.title,title_key:poetryTitleKey(post.title),status:"rendered",updated_at:Date.now(),
-   source:"published_suno_player",selected_audio_id:published.clip,render_job_id:created?.data?.render_job_id||null}};
+   source:"published_suno_player",selected_audio_id:published.clip,render_job_id:jobId}};
   // Persist the post-specific evidence before notifications; the deterministic
   // request ID also makes retry after an interrupted save safe.
   await saveAutoState(state);
-  console.log("AUTO_POETRY published player video queued",id,created.status,created?.data?.render_job_id||"");
+  console.log("AUTO_POETRY published player video queued",id,created.status,jobId);
   const createdAt=Number(created?.data?.created_at)||0;
   if(successful&&(!createdAt||Date.now()-createdAt*1000<=120000)){
    await telegramNotify("🖋️ Fuoconero Social\nNuova poesia con recitazione già pubblicata:\n"+post.title+"\n\n⚙️ Reel + Story accodati con la sigla Non sono un poeta. Nessuna pubblicazione social senza approvazione.");
@@ -1873,7 +1938,13 @@ async function autoReelTick(){
   const postTime=p=>new Date((p.date_gmt||p.date)+"Z").getTime();
   const posts=(await recentPublishedPosts()).sort((a,b)=>postTime(a)-postTime(b));
   console.log("AUTO_REEL scan",posts.length,posts.map(p=>({id:p.id,date:p.date,date_gmt:p.date_gmt,categories:p.categories,title:p.title})));
-  const state=await autoState(),seen=new Set(state.seen||[]);
+  const state=await autoState();
+  const repaired=repairPublishedPoetryFalsePositives(state);
+  if(repaired.length){
+   await saveAutoState(state);
+   console.log("POETRY_RECOVERY cleared unconfirmed legacy render",repaired.join(","));
+  }
+  const seen=new Set((state.seen||[]).map(String));
   // One-shot recovery for the poisoned legacy 7945 render job. A distinct
   // request id creates a fresh durable job; anti-duplicate protection then
   // resumes normally instead of re-enqueuing the zombie every scan.
@@ -2470,13 +2541,9 @@ async function telegramApprovalTick(){
        await saveAutoState(state);
        console.log("POETRY_PLAYER saved",postId,choice);
        const {scenes,publication}=await checkedAutoPackage(post,"poesie");
-       const created=await wp("POST","/reel-maker/render-jobs",{
-        request_id:"fuoconero-auto-poetry-v3-post-"+postId+"-reel-story",post_id:postId,category:"poesie",
-        outputs:{reel:{preset:"poesia",scene_texts:scenes.reel},story:{preset:"story",scene_texts:scenes.story}},
-        publication,publication_authorized:false
-       });
-       if(!(created.status>=200&&created.status<300)&&!isExistingRender(created))throw Error("render");
-       rec.status="rendered";rec.updated_at=Date.now();rec.render_job_id=created.data?.render_job_id||null;
+       const {jobId}=await requestPublishedPoetryVideo(state,postId,scenes,publication);
+       if(!jobId)throw Error("render_unconfirmed");
+       rec.status="rendered";rec.updated_at=Date.now();rec.render_job_id=jobId;
        state.poetry_rendered=[...new Set([...(state.poetry_rendered||[]).map(String),String(postId)])].slice(-1000);
        rememberPoetryHistory(state,postId,post.title,"rendered",{render_job_id:rec.render_job_id,selected_audio_id:clip});
        await saveAutoState(state);
@@ -2486,7 +2553,7 @@ async function telegramApprovalTick(){
       }catch(e){
        telegramHandled.delete(data);
        console.warn("POETRY_PLAYER check",postId,choice);
-       await telegramSend(chat,rec.player_url?"Player già salvato. Verifica video in sospeso. Riprova la stessa versione.":"Non ho potuto confermare il player. Nessun download. Riprova la stessa versione con /suno_queue.");
+       await telegramSend(chat,rec.player_url?"Player già salvato. Il Reel non è confermato: verifica della coda necessaria. Nessuna nuova generazione Suno.":"Non ho potuto confermare il player. Nessun download. Riprova la stessa versione con /suno_queue.");
       }
       continue;
      }
